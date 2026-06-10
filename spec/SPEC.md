@@ -14,7 +14,7 @@
 | Долгоиграющая идентичность | Ed25519 |
 | Долгоиграющий KEM | ML-KEM-768 |
 | Эпемеральный обмен | X25519 |
-| AEAD | AES-256-GCM-SIV |
+| AEAD | AES-256-GCM (per-packet key, fixed zero nonce) |
 | Хеш / KDF / PRF | SHAKE256 |
 
 ## Сообщения handshake
