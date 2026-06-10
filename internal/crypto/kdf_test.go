@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/aleksandrmosin/futurevpn/internal/crypto"
+	"github.com/mosinas-dev/futurevpn/internal/crypto"
 )
 
 func TestDerive_Deterministic(t *testing.T) {

@@ -1,4 +1,4 @@
-module github.com/aleksandrmosin/futurevpn
+module github.com/mosinas-dev/futurevpn
 
 go 1.26
 
