@@ -42,7 +42,7 @@ func (s *Server) RecvInit(initBytes []byte, now time.Time) ([]byte, *ServerPendi
 		return nil, nil, err
 	}
 	if !timestampFresh(Timestamp(m.Timestamp), now, maxClockSkew) {
-		return nil, nil, errStaleInit
+		return nil, nil, ErrStaleInit
 	}
 	// PoW validation is deferred to the pow layer.
 
@@ -98,7 +98,7 @@ func (p *ServerPending) RecvConfirm(confirmBytes []byte) (*Result, error) {
 		return nil, err
 	}
 	if !p.authorized(clientPub) {
-		return nil, errUnauthorized
+		return nil, ErrUnauthorized
 	}
 	p.tr.mix(m.EncSigID[:]) // -> T_confirm
 

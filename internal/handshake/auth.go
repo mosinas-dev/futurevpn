@@ -7,13 +7,15 @@ import (
 	"github.com/mosinas-dev/futurevpn/internal/crypto"
 )
 
-// Handshake authentication and processing errors.
+// Handshake authentication and processing errors. Exported so the control
+// and transport layers can distinguish, e.g., an unauthorized peer from a
+// malformed message.
 var (
-	errAuthFormat     = errors.New("handshake: malformed auth blob")
-	errBadSignature   = errors.New("handshake: signature verification failed")
-	errServerIdentity = errors.New("handshake: server identity mismatch")
-	errUnauthorized   = errors.New("handshake: client not authorized")
-	errStaleInit      = errors.New("handshake: INIT timestamp outside freshness window")
+	ErrAuthFormat     = errors.New("handshake: malformed auth blob")
+	ErrBadSignature   = errors.New("handshake: signature verification failed")
+	ErrServerIdentity = errors.New("handshake: server identity mismatch")
+	ErrUnauthorized   = errors.New("handshake: client not authorized")
+	ErrStaleInit      = errors.New("handshake: INIT timestamp outside freshness window")
 )
 
 // authPlainSize is the plaintext inside enc_sig_id: signature || pubkey.
@@ -57,12 +59,12 @@ func openAuth(key, encSigID, transcript []byte) (ed25519.PublicKey, error) {
 		return nil, err
 	}
 	if len(plain) != authPlainSize {
-		return nil, errAuthFormat
+		return nil, ErrAuthFormat
 	}
 	sig := plain[:crypto.SignatureSize]
 	pub := ed25519.PublicKey(plain[crypto.SignatureSize:])
 	if !crypto.Verify(pub, transcript, sig) {
-		return nil, errBadSignature
+		return nil, ErrBadSignature
 	}
 	return pub, nil
 }

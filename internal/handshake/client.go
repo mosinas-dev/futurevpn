@@ -86,7 +86,7 @@ func (c *Client) RecvRespond(respondBytes []byte) ([]byte, *Result, error) {
 		return nil, nil, err
 	}
 	if !serverPub.Equal(c.serverPub) {
-		return nil, nil, errServerIdentity
+		return nil, nil, ErrServerIdentity
 	}
 	c.tr.mix(m.EncSigID[:]) // -> T_resp
 
