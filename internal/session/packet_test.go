@@ -79,15 +79,15 @@ func TestPacket_TamperCounterFails(t *testing.T) {
 func TestPacket_WrongEpochRejected(t *testing.T) {
 	ck := chain(1)
 	pkt, _ := sealPacket(ck, 0, 1, []byte("secret"))
-	if _, _, err := openPacket(ck, 1, pkt); !errors.Is(err, errChannelTag) {
-		t.Fatalf("expected errChannelTag for wrong epoch, got %v", err)
+	if _, _, err := openPacket(ck, 1, pkt); !errors.Is(err, ErrChannelTag) {
+		t.Fatalf("expected ErrChannelTag for wrong epoch, got %v", err)
 	}
 }
 
 func TestPacket_WrongChainKeyRejected(t *testing.T) {
 	pkt, _ := sealPacket(chain(1), 0, 1, []byte("secret"))
-	if _, _, err := openPacket(chain(2), 0, pkt); !errors.Is(err, errChannelTag) {
-		t.Fatalf("expected errChannelTag for wrong chain key, got %v", err)
+	if _, _, err := openPacket(chain(2), 0, pkt); !errors.Is(err, ErrChannelTag) {
+		t.Fatalf("expected ErrChannelTag for wrong chain key, got %v", err)
 	}
 }
 

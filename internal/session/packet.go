@@ -7,9 +7,9 @@ import (
 	"github.com/mosinas-dev/futurevpn/internal/wire"
 )
 
-// errChannelTag means a packet's channel tag does not match the expected
+// ErrChannelTag means a packet's channel tag does not match the expected
 // tag for this direction and epoch — wrong session, wrong epoch, or junk.
-var errChannelTag = errors.New("session: channel tag mismatch")
+var ErrChannelTag = errors.New("session: channel tag mismatch")
 
 // sealPacket builds a full data packet: a cleartext header (channel tag ||
 // counter) followed by the AEAD-sealed plaintext. The header is the AEAD
@@ -37,7 +37,7 @@ func openPacket(chainKey []byte, epoch uint32, packet []byte) (uint32, []byte, e
 		return 0, nil, err
 	}
 	if hdr.Tag != deriveChannelTag(chainKey, epoch) {
-		return 0, nil, errChannelTag
+		return 0, nil, ErrChannelTag
 	}
 	key := derivePacketKey(chainKey, hdr.Counter)
 	aead, err := crypto.NewAEAD(key[:])
