@@ -1,0 +1,16 @@
+# Пример конфигурации gran-server.
+# `private` — из своей идентичности (`gran-keygen`).
+# Каждый авторизованный клиент перечисляется в `peers` своим публичным ключом.
+
+listen: "0.0.0.0:51820"
+
+identity:
+  private: "REPLACE_WITH_SERVER_PRIVATE_SEED_BASE64"
+  public: "REPLACE_WITH_SERVER_PUBLIC_KEY_BASE64"
+
+tunnel:
+  address: "10.42.0.1/24"
+  mtu: 1380
+
+peers:
+  - public: "REPLACE_WITH_CLIENT_PUBLIC_KEY_BASE64"

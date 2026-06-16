@@ -1,0 +1,156 @@
+package config_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/mosinas-dev/futurevpn/internal/config"
+)
+
+// twoIdentities generates a client and a server identity for building test
+// configs.
+func twoIdentities(t *testing.T) (clientID, serverID config.Identity) {
+	t.Helper()
+	c, err := config.GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := config.GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, s
+}
+
+func validClientYAML(t *testing.T) []byte {
+	c, s := twoIdentities(t)
+	return []byte("" +
+		"server:\n" +
+		"  address: \"203.0.113.10:51820\"\n" +
+		"  public: \"" + s.Public + "\"\n" +
+		"identity:\n" +
+		"  private: \"" + c.Private + "\"\n" +
+		"  public: \"" + c.Public + "\"\n" +
+		"tunnel:\n" +
+		"  address: \"10.42.0.2/24\"\n" +
+		"  mtu: 1380\n" +
+		"  routes:\n" +
+		"    - \"10.42.0.0/24\"\n")
+}
+
+// validServerYAML returns a valid server config and the client identity it
+// authorizes.
+func validServerYAML(t *testing.T) ([]byte, config.Identity) {
+	c, s := twoIdentities(t)
+	y := []byte("" +
+		"listen: \"0.0.0.0:51820\"\n" +
+		"identity:\n" +
+		"  private: \"" + s.Private + "\"\n" +
+		"  public: \"" + s.Public + "\"\n" +
+		"tunnel:\n" +
+		"  address: \"10.42.0.1/24\"\n" +
+		"peers:\n" +
+		"  - public: \"" + c.Public + "\"\n")
+	return y, c
+}
+
+func TestParseClientConfig_Valid(t *testing.T) {
+	c, err := config.ParseClientConfig(validClientYAML(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Keypair(); err != nil {
+		t.Errorf("keypair: %v", err)
+	}
+	if _, err := c.ServerPublicKey(); err != nil {
+		t.Errorf("server public key: %v", err)
+	}
+	if c.Tunnel.MTU != 1380 {
+		t.Errorf("mtu = %d", c.Tunnel.MTU)
+	}
+}
+
+func TestParseClientConfig_DefaultMTU(t *testing.T) {
+	c, _ := twoIdentities(t)
+	_, s := twoIdentities(t)
+	y := []byte("server:\n  address: \"h:1\"\n  public: \"" + s.Public + "\"\nidentity:\n  private: \"" + c.Private + "\"\ntunnel:\n  address: \"10.0.0.2/24\"\n")
+	cfg, err := config.ParseClientConfig(y)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Tunnel.MTU != config.DefaultMTU {
+		t.Fatalf("default mtu not applied: %d", cfg.Tunnel.MTU)
+	}
+}
+
+func TestParseClientConfig_Rejects(t *testing.T) {
+	_, s := twoIdentities(t)
+	c, _ := twoIdentities(t)
+	cases := map[string][]byte{
+		"missing server address": []byte("server:\n  public: \"" + s.Public + "\"\nidentity:\n  private: \"" + c.Private + "\"\ntunnel:\n  address: \"10.0.0.2/24\"\n"),
+		"bad server public":      []byte("server:\n  address: \"h:1\"\n  public: \"@@@\"\nidentity:\n  private: \"" + c.Private + "\"\ntunnel:\n  address: \"10.0.0.2/24\"\n"),
+		"bad tunnel cidr":        []byte("server:\n  address: \"h:1\"\n  public: \"" + s.Public + "\"\nidentity:\n  private: \"" + c.Private + "\"\ntunnel:\n  address: \"not-a-cidr\"\n"),
+		"bad route cidr":         []byte("server:\n  address: \"h:1\"\n  public: \"" + s.Public + "\"\nidentity:\n  private: \"" + c.Private + "\"\ntunnel:\n  address: \"10.0.0.2/24\"\n  routes:\n    - \"bad\"\n"),
+		"mtu too small":          []byte("server:\n  address: \"h:1\"\n  public: \"" + s.Public + "\"\nidentity:\n  private: \"" + c.Private + "\"\ntunnel:\n  address: \"10.0.0.2/24\"\n  mtu: 10\n"),
+	}
+	for name, y := range cases {
+		if _, err := config.ParseClientConfig(y); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+}
+
+func TestParseServerConfig_Valid(t *testing.T) {
+	y, clientID := validServerYAML(t)
+	c, err := config.ParseServerConfig(y)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Keypair(); err != nil {
+		t.Errorf("keypair: %v", err)
+	}
+	auth, err := c.Authorizer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The listed peer is authorized; a random key is not.
+	allowed, _ := clientID.PublicKey()
+	if !auth(allowed) {
+		t.Error("listed peer rejected")
+	}
+	other, _ := config.GenerateIdentity()
+	otherPub, _ := other.PublicKey()
+	if auth(otherPub) {
+		t.Error("unlisted peer authorized")
+	}
+}
+
+func TestParseServerConfig_Rejects(t *testing.T) {
+	_, s := twoIdentities(t)
+	cases := map[string][]byte{
+		"no peers":     []byte("listen: \"0.0.0.0:1\"\nidentity:\n  private: \"" + s.Private + "\"\ntunnel:\n  address: \"10.0.0.1/24\"\n"),
+		"bad listen":   []byte("listen: \"nope\"\nidentity:\n  private: \"" + s.Private + "\"\ntunnel:\n  address: \"10.0.0.1/24\"\npeers:\n  - public: \"" + s.Public + "\"\n"),
+		"bad peer":     []byte("listen: \"0.0.0.0:1\"\nidentity:\n  private: \"" + s.Private + "\"\ntunnel:\n  address: \"10.0.0.1/24\"\npeers:\n  - public: \"@@@\"\n"),
+		"bad tun cidr": []byte("listen: \"0.0.0.0:1\"\nidentity:\n  private: \"" + s.Private + "\"\ntunnel:\n  address: \"x\"\npeers:\n  - public: \"" + s.Public + "\"\n"),
+	}
+	for name, y := range cases {
+		if _, err := config.ParseServerConfig(y); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+}
+
+func TestLoadClientConfig_File(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "client.yaml")
+	if err := os.WriteFile(path, validClientYAML(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.LoadClientConfig(path); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if _, err := config.LoadClientConfig(filepath.Join(dir, "nope.yaml")); err == nil {
+		t.Fatal("expected error for missing file")
+	}
+}

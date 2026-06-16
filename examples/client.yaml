@@ -1,0 +1,19 @@
+# Пример конфигурации gran-client.
+# Сгенерируйте идентичность: `gran-keygen > client-id.yaml`.
+# `private` берётся из своей идентичности, `server.public` — публичный ключ
+# сервера (его `public` из его keygen).
+
+server:
+  address: "203.0.113.10:51820"
+  public: "REPLACE_WITH_SERVER_PUBLIC_KEY_BASE64"
+
+identity:
+  private: "REPLACE_WITH_CLIENT_PRIVATE_SEED_BASE64"
+  public: "REPLACE_WITH_CLIENT_PUBLIC_KEY_BASE64"
+
+tunnel:
+  address: "10.42.0.2/24"
+  mtu: 1380
+  # Split-tunnel по умолчанию: в туннель идёт только подсеть туннеля.
+  routes:
+    - "10.42.0.0/24"
