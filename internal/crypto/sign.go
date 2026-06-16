@@ -47,6 +47,12 @@ func (k SignKeypair) PublicKey() ed25519.PublicKey {
 	return k.priv.Public().(ed25519.PublicKey)
 }
 
+// Seed returns the 32-byte seed that reproduces this keypair via
+// SignKeypairFromSeed. It is the value to persist for a long-term identity.
+func (k SignKeypair) Seed() []byte {
+	return k.priv.Seed()
+}
+
 // Sign produces a 64-byte signature over msg.
 func (k SignKeypair) Sign(msg []byte) []byte {
 	return ed25519.Sign(k.priv, msg)

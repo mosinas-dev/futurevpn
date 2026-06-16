@@ -109,3 +109,32 @@ func TestGenerateSignKeypair_Unique(t *testing.T) {
 		t.Fatal("two generated keypairs collided")
 	}
 }
+
+func TestSignKeypair_SeedReturnsOriginal(t *testing.T) {
+	k, err := crypto.SignKeypairFromSeed(seed32(11))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(k.Seed(), seed32(11)) {
+		t.Fatalf("Seed = %x, want %x", k.Seed(), seed32(11))
+	}
+}
+
+// A generated keypair's seed must reconstruct the same identity — this is
+// what lets keygen persist an identity and config reload it.
+func TestSignKeypair_GeneratedSeedReconstructs(t *testing.T) {
+	k, err := crypto.GenerateSignKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(k.Seed()) != crypto.SignSeedSize {
+		t.Fatalf("seed len = %d, want %d", len(k.Seed()), crypto.SignSeedSize)
+	}
+	k2, err := crypto.SignKeypairFromSeed(k.Seed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(k.PublicKey(), k2.PublicKey()) {
+		t.Fatal("seed did not reconstruct the same public key")
+	}
+}
