@@ -33,9 +33,16 @@ func Listen(bind netip.AddrPort) (*Conn, error) {
 	return &Conn{pc: pc}, nil
 }
 
-// ReadFrom reads the next datagram into buf.
+// ReadFrom reads the next datagram into buf. Source addresses are unmapped
+// so an IPv4 peer seen through a dual-stack socket (::ffff:a.b.c.d) compares
+// equal to its plain IPv4 form.
 func (c *Conn) ReadFrom(buf []byte) (int, netip.AddrPort, error) {
-	return c.pc.ReadFromUDPAddrPort(buf)
+	n, from, err := c.pc.ReadFromUDPAddrPort(buf)
+	return n, unmap(from), err
+}
+
+func unmap(ap netip.AddrPort) netip.AddrPort {
+	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
 }
 
 // WriteTo sends one datagram to to, reporting a short write as an error.
@@ -55,7 +62,7 @@ func (c *Conn) SetReadDeadline(t time.Time) error { return c.pc.SetReadDeadline(
 
 // LocalAddr is the bound local address.
 func (c *Conn) LocalAddr() netip.AddrPort {
-	return c.pc.LocalAddr().(*net.UDPAddr).AddrPort()
+	return unmap(c.pc.LocalAddr().(*net.UDPAddr).AddrPort())
 }
 
 // Close releases the socket and unblocks any pending ReadFrom.
