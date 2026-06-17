@@ -89,6 +89,18 @@ func (s *Session) Peer() ed25519.PublicKey { return s.peer }
 // Epoch returns the current send epoch (both directions advance together).
 func (s *Session) Epoch() uint32 { return s.send.epoch }
 
+// RecvTags returns the channel tags this session currently accepts inbound
+// packets under: the current epoch, plus the previous epoch while its grace
+// slot is retained. A server registry indexes sessions by these tags to
+// demultiplex packets.
+func (s *Session) RecvTags() []wire.ChannelTag {
+	tags := []wire.ChannelTag{deriveChannelTag(s.recv.chainKey[:], s.recv.epoch)}
+	if s.prev != nil {
+		tags = append(tags, deriveChannelTag(s.prev.chainKey[:], s.prev.epoch))
+	}
+	return tags
+}
+
 // Received is the result of opening an inbound packet: data-frame payloads
 // for the upper layer, plus any packets the session wants transmitted in
 // response (EPOCH_ACCEPT, PONG).
