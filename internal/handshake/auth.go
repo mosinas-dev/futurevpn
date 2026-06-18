@@ -16,6 +16,8 @@ var (
 	ErrServerIdentity = errors.New("handshake: server identity mismatch")
 	ErrUnauthorized   = errors.New("handshake: client not authorized")
 	ErrStaleInit      = errors.New("handshake: INIT timestamp outside freshness window")
+	// ErrRetryBeforeInit is returned by Client.Retry when Init was never called.
+	ErrRetryBeforeInit = errors.New("handshake: retry before init")
 )
 
 // authPlainSize is the plaintext inside enc_sig_id: signature || pubkey.

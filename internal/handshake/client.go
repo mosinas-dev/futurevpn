@@ -14,14 +14,17 @@ import (
 const respondPrefixSize = wire.RespondSize - wire.EncSigIDSize
 
 // Client drives the initiator side of the handshake. It is single-use: one
-// Init followed by one RecvRespond completes it.
+// Init (optionally re-sent via Retry after a CHALLENGE) followed by one
+// RecvRespond completes it.
 type Client struct {
 	id        crypto.SignKeypair
 	serverPub ed25519.PublicKey
 
-	ecx crypto.X25519Keypair // ephemeral classical
-	emk crypto.MLKEMKeypair  // ephemeral post-quantum
-	tr  transcript
+	ecx    crypto.X25519Keypair // ephemeral classical
+	emk    crypto.MLKEMKeypair  // ephemeral post-quantum
+	nonceC [wire.NonceSize]byte
+	inited bool
+	tr     transcript
 }
 
 // NewClient creates a client that authenticates the server against the
@@ -31,7 +34,8 @@ func NewClient(id crypto.SignKeypair, serverPub ed25519.PublicKey) *Client {
 }
 
 // Init generates the ephemeral keys and produces the INIT message. now sets
-// the handshake timestamp.
+// the handshake timestamp. The PoW solution field is zero; a server that
+// demands work answers with CHALLENGE and the client re-sends via Retry.
 func (c *Client) Init(now time.Time) ([]byte, error) {
 	var err error
 	if c.ecx, err = crypto.GenerateX25519(); err != nil {
@@ -40,12 +44,32 @@ func (c *Client) Init(now time.Time) ([]byte, error) {
 	if c.emk, err = crypto.GenerateMLKEM(); err != nil {
 		return nil, err
 	}
-
-	var m wire.Init
-	if _, err = rand.Read(m.NonceC[:]); err != nil {
+	if _, err = rand.Read(c.nonceC[:]); err != nil {
 		return nil, err
 	}
-	// PowSol stays zero until the PoW layer is wired in.
+	c.inited = true
+	return c.emitInit([wire.PowSolSize]byte{}, now), nil
+}
+
+// NonceC returns the client nonce carried in INIT. PoW solutions are mined
+// against it, so a solved challenge covers exactly this handshake.
+func (c *Client) NonceC() [wire.NonceSize]byte { return c.nonceC }
+
+// Retry re-sends INIT with the mined PoW solution after a CHALLENGE. The
+// nonce and ephemerals are reused — the first INIT consumed no key material
+// on either side — but the timestamp is refreshed and the transcript
+// restarts from the retried bytes, since the server never saw the original.
+func (c *Client) Retry(sol [wire.PowSolSize]byte, now time.Time) ([]byte, error) {
+	if !c.inited {
+		return nil, ErrRetryBeforeInit
+	}
+	return c.emitInit(sol, now), nil
+}
+
+// emitInit encodes INIT from the stored handshake state and rebases the
+// transcript on it.
+func (c *Client) emitInit(sol [wire.PowSolSize]byte, now time.Time) []byte {
+	m := wire.Init{NonceC: c.nonceC, PowSol: sol}
 	copy(m.EphDH[:], c.ecx.PublicKey())
 	copy(m.EphMLKEM[:], c.emk.EncapsulationKey())
 	m.Timestamp = [wire.TimestampSize]byte(encodeTimestamp(now))
@@ -53,7 +77,7 @@ func (c *Client) Init(now time.Time) ([]byte, error) {
 	initBytes := m.Encode(nil)
 	c.tr = newTranscript()
 	c.tr.mix(initBytes) // -> T_init
-	return initBytes, nil
+	return initBytes
 }
 
 // RecvRespond processes the server's RESPOND: it completes the hybrid key
