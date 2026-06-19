@@ -11,6 +11,7 @@ import (
 
 	"github.com/mosinas-dev/futurevpn/internal/crypto"
 	"github.com/mosinas-dev/futurevpn/internal/handshake"
+	"github.com/mosinas-dev/futurevpn/internal/pow"
 	"github.com/mosinas-dev/futurevpn/internal/session"
 	"github.com/mosinas-dev/futurevpn/internal/wire"
 )
@@ -37,9 +38,20 @@ type Engine struct {
 	hs  *handshake.Server
 	now func() time.Time
 
+	guard        *pow.Guard
+	pendingLimit int
+
 	byTag   map[wire.ChannelTag]*peer
 	byID    map[string]*peer
 	pending map[netip.AddrPort]*handshake.ServerPending
+}
+
+// SetGuard enables PoW admission control: once pendingLimit handshakes are
+// in flight, an INIT without a valid solution is answered with CHALLENGE
+// instead of spending CPU and state on it.
+func (e *Engine) SetGuard(g *pow.Guard, pendingLimit int) {
+	e.guard = g
+	e.pendingLimit = pendingLimit
 }
 
 // NewEngine builds a server engine with identity id, admitting clients
@@ -76,6 +88,16 @@ func (e *Engine) Handle(pkt []byte, from netip.AddrPort) (out []Outbound, delive
 }
 
 func (e *Engine) handleInit(pkt []byte, from netip.AddrPort) ([]Outbound, [][]byte, error) {
+	if e.guard != nil && len(e.pending) >= e.pendingLimit {
+		m, err := wire.DecodeInit(pkt)
+		if err != nil {
+			return nil, nil, nil
+		}
+		if !e.guard.Verify(addrKey(from), e.now(), m.NonceC, m.PowSol) {
+			ch := e.guard.Challenge(addrKey(from), e.now())
+			return []Outbound{{Packet: ch.Encode(nil), To: from}}, nil, nil
+		}
+	}
 	respond, pending, err := e.hs.RecvInit(pkt, e.now())
 	if err != nil {
 		return nil, nil, nil // bad INIT: drop without creating state
@@ -150,6 +172,9 @@ func (e *Engine) SealFor(peerID ed25519.PublicKey, payload []byte) (Outbound, bo
 	}
 	return Outbound{Packet: pkt, To: p.addr}, true, nil
 }
+
+// addrKey canonicalizes a source address for PoW cookie derivation.
+func addrKey(a netip.AddrPort) []byte { return []byte(a.String()) }
 
 // reindex refreshes the channel-tag index for p, removing tags it no longer
 // owns and adding its current ones. Called after any epoch change.
