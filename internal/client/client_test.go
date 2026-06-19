@@ -12,6 +12,7 @@ import (
 	"github.com/mosinas-dev/futurevpn/internal/client"
 	"github.com/mosinas-dev/futurevpn/internal/crypto"
 	"github.com/mosinas-dev/futurevpn/internal/handshake"
+	"github.com/mosinas-dev/futurevpn/internal/pow"
 	"github.com/mosinas-dev/futurevpn/internal/server/control"
 	"github.com/mosinas-dev/futurevpn/internal/transport/rawudp"
 )
@@ -32,13 +33,16 @@ type sendCmd struct {
 	payload []byte
 }
 
-func startServer(t *testing.T, id crypto.SignKeypair, allow func(ed25519.PublicKey) bool) *testServer {
+func startServer(t *testing.T, id crypto.SignKeypair, allow func(ed25519.PublicKey) bool, opts ...func(*control.Engine)) *testServer {
 	t.Helper()
 	conn, err := rawudp.Listen(netip.MustParseAddrPort("127.0.0.1:0"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	eng := control.NewEngine(id, allow, time.Now)
+	for _, opt := range opts {
+		opt(eng)
+	}
 	ts := &testServer{
 		conn:      conn,
 		delivered: make(chan []byte, 16),
@@ -175,6 +179,33 @@ func TestDial_RekeyOverWire(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("data did not flow after rekey")
+	}
+}
+
+// A loaded server answers the first INIT with CHALLENGE; Dial must mine the
+// solution, retry, and come up with a working tunnel — transparently.
+func TestDial_SolvesChallengeUnderLoad(t *testing.T) {
+	clientID, _ := crypto.GenerateSignKeypair()
+	serverID, _ := crypto.GenerateSignKeypair()
+	guard, err := pow.NewGuard(8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := startServer(t, serverID,
+		func(p ed25519.PublicKey) bool { return p.Equal(clientID.PublicKey()) },
+		func(e *control.Engine) { e.SetGuard(guard, 0) })
+	conn := dialClient(t, ts, clientID, serverID.PublicKey())
+
+	if err := conn.Send([]byte("through the challenge")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-ts.delivered:
+		if !bytes.Equal(got, []byte("through the challenge")) {
+			t.Fatalf("server delivered %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no data delivered after challenged dial")
 	}
 }
 

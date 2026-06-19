@@ -12,6 +12,7 @@ import (
 
 	"github.com/mosinas-dev/futurevpn/internal/crypto"
 	"github.com/mosinas-dev/futurevpn/internal/handshake"
+	"github.com/mosinas-dev/futurevpn/internal/pow"
 	"github.com/mosinas-dev/futurevpn/internal/session"
 	"github.com/mosinas-dev/futurevpn/internal/transport"
 	"github.com/mosinas-dev/futurevpn/internal/wire"
@@ -51,50 +52,78 @@ func Dial(tr transport.Conn, server netip.AddrPort, id crypto.SignKeypair, serve
 		if err := tr.SetReadDeadline(time.Now().Add(handshakeWait)); err != nil {
 			return nil, err
 		}
-		confirm, res, ok, err := awaitRespond(tr, server, hc, buf)
+		rep, err := awaitReply(tr, server, hc, buf)
 		if err != nil {
 			return nil, err
 		}
-		if !ok {
+		switch {
+		case rep == nil:
 			continue // timed out: retransmit INIT
+		case rep.challenge != nil:
+			// The server demands work: mine against our INIT nonce and
+			// re-send. The attempt budget also bounds challenge rounds.
+			sol := pow.Solve(rep.challenge.NonceS, hc.NonceC(), rep.challenge.Difficulty)
+			if initMsg, err = hc.Retry(sol, time.Now()); err != nil {
+				return nil, err
+			}
+			continue
 		}
-		if err := tr.WriteTo(confirm, server); err != nil {
+		if err := tr.WriteTo(rep.confirm, server); err != nil {
 			return nil, err
 		}
 		_ = tr.SetReadDeadline(time.Time{})
 		return &Conn{
 			tr:     tr,
 			server: server,
-			sess:   session.NewClientSession(res, id.PublicKey()),
+			sess:   session.NewClientSession(rep.res, id.PublicKey()),
 		}, nil
 	}
 	return nil, ErrHandshakeTimeout
 }
 
-// awaitRespond reads until a valid RESPOND arrives (ok=true) or the read
-// deadline fires (ok=false). A RESPOND-typed packet that fails to verify is
-// a hard error.
-func awaitRespond(tr transport.Conn, server netip.AddrPort, hc *handshake.Client, buf []byte) (confirm []byte, res *handshake.Result, ok bool, err error) {
+// reply is one server handshake reply: either a completed RESPOND (confirm
+// and res set) or a PoW challenge.
+type reply struct {
+	confirm   []byte
+	res       *handshake.Result
+	challenge *wire.Challenge
+}
+
+// awaitReply reads until a valid RESPOND or CHALLENGE arrives, returning nil
+// when the read deadline fires. A RESPOND-typed packet that fails to verify
+// is a hard error.
+func awaitReply(tr transport.Conn, server netip.AddrPort, hc *handshake.Client, buf []byte) (*reply, error) {
 	for {
 		n, from, rerr := tr.ReadFrom(buf)
 		if rerr != nil {
 			if errors.Is(rerr, os.ErrDeadlineExceeded) {
-				return nil, nil, false, nil
+				return nil, nil
 			}
-			return nil, nil, false, rerr
+			return nil, rerr
 		}
 		if from != server {
 			continue
 		}
 		typ, _, perr := wire.ParseHeader(buf[:n])
-		if perr != nil || typ != wire.MsgRespond {
-			continue // ignore non-RESPOND traffic (e.g. a stray packet)
+		if perr != nil {
+			continue // not a handshake packet (e.g. a stray data packet)
 		}
-		c, r, herr := hc.RecvRespond(buf[:n])
-		if herr != nil {
-			return nil, nil, false, herr
+		switch typ {
+		case wire.MsgChallenge:
+			ch, cerr := wire.DecodeChallenge(buf[:n])
+			if cerr != nil {
+				continue // malformed challenge: keep waiting
+			}
+			return &reply{challenge: ch}, nil
+		case wire.MsgRespond:
+			c, r, herr := hc.RecvRespond(buf[:n])
+			if herr != nil {
+				return nil, herr
+			}
+			return &reply{confirm: c, res: r}, nil
+		default:
+			continue
 		}
-		return c, r, true, nil
 	}
 }
 
