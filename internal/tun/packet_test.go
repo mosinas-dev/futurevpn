@@ -1,11 +1,9 @@
-package tun_test
+package tun
 
 import (
 	"encoding/binary"
 	"net/netip"
 	"testing"
-
-	"github.com/mosinas-dev/futurevpn/internal/tun"
 )
 
 // v4 builds a well-formed IPv4 header of ihl words with the given addresses.
@@ -34,7 +32,7 @@ func v6(t testing.TB, src, dst string) []byte {
 }
 
 func TestParseIPHeader_V4(t *testing.T) {
-	h, err := tun.ParseIPHeader(v4(t, "10.42.0.2", "10.42.0.1", 5))
+	h, err := ParseIPHeader(v4(t, "10.42.0.2", "10.42.0.1", 5))
 	if err != nil {
 		t.Fatalf("ParseIPHeader: %v", err)
 	}
@@ -53,7 +51,7 @@ func TestParseIPHeader_V4(t *testing.T) {
 
 func TestParseIPHeader_V4WithOptions(t *testing.T) {
 	// Options push the payload out but leave the addresses in place.
-	h, err := tun.ParseIPHeader(v4(t, "192.0.2.9", "198.51.100.4", 8))
+	h, err := ParseIPHeader(v4(t, "192.0.2.9", "198.51.100.4", 8))
 	if err != nil {
 		t.Fatalf("ParseIPHeader: %v", err)
 	}
@@ -63,7 +61,7 @@ func TestParseIPHeader_V4WithOptions(t *testing.T) {
 }
 
 func TestParseIPHeader_V6(t *testing.T) {
-	h, err := tun.ParseIPHeader(v6(t, "fd00::2", "fd00::1"))
+	h, err := ParseIPHeader(v6(t, "fd00::2", "fd00::1"))
 	if err != nil {
 		t.Fatalf("ParseIPHeader: %v", err)
 	}
@@ -81,15 +79,15 @@ func TestParseIPHeader_Rejects(t *testing.T) {
 		pkt  []byte
 		want error
 	}{
-		{"empty", nil, tun.ErrShortPacket},
-		{"truncated v4", v4(t, "10.42.0.2", "10.42.0.1", 5)[:19], tun.ErrShortPacket},
-		{"truncated v6", v6(t, "fd00::2", "fd00::1")[:39], tun.ErrShortPacket},
-		{"version 5", []byte{0x55, 0, 0, 0}, tun.ErrIPVersion},
-		{"version 0", make([]byte, 40), tun.ErrIPVersion},
+		{"empty", nil, ErrShortPacket},
+		{"truncated v4", v4(t, "10.42.0.2", "10.42.0.1", 5)[:19], ErrShortPacket},
+		{"truncated v6", v6(t, "fd00::2", "fd00::1")[:39], ErrShortPacket},
+		{"version 5", []byte{0x55, 0, 0, 0}, ErrIPVersion},
+		{"version 0", make([]byte, 40), ErrIPVersion},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := tun.ParseIPHeader(tt.pkt); err != tt.want {
+			if _, err := ParseIPHeader(tt.pkt); err != tt.want {
 				t.Fatalf("err %v, want %v", err, tt.want)
 			}
 		})
@@ -100,7 +98,7 @@ func TestParseIPHeader_RejectsShortIHL(t *testing.T) {
 	// An IHL below 5 words claims a header shorter than IPv4 allows.
 	pkt := v4(t, "10.42.0.2", "10.42.0.1", 5)
 	pkt[0] = 0x44
-	if _, err := tun.ParseIPHeader(pkt); err != tun.ErrMalformed {
+	if _, err := ParseIPHeader(pkt); err != ErrMalformed {
 		t.Fatalf("err %v, want ErrMalformed", err)
 	}
 }
@@ -109,7 +107,7 @@ func TestParseIPHeader_RejectsHeaderPastEnd(t *testing.T) {
 	// IHL claims 15 words but only 5 are present.
 	pkt := v4(t, "10.42.0.2", "10.42.0.1", 5)
 	pkt[0] = 0x4f
-	if _, err := tun.ParseIPHeader(pkt); err != tun.ErrShortPacket {
+	if _, err := ParseIPHeader(pkt); err != ErrShortPacket {
 		t.Fatalf("err %v, want ErrShortPacket", err)
 	}
 }
@@ -119,7 +117,7 @@ func FuzzParseIPHeader(f *testing.F) {
 	f.Add(v6(f, "fd00::2", "fd00::1"))
 	f.Add([]byte{0x45})
 	f.Fuzz(func(t *testing.T, pkt []byte) {
-		h, err := tun.ParseIPHeader(pkt)
+		h, err := ParseIPHeader(pkt)
 		if err != nil {
 			return
 		}
