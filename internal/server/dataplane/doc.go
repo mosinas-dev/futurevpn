@@ -1,5 +1,5 @@
-// Package dataplane defines the DataPlane interface that owns per-packet
-// processing: AEAD, replay-window check, frame demux. The MVP ships a
-// pure-Go userspace implementation; a future eBPF/XDP implementation
-// can replace it without touching the control plane.
+// Package dataplane is the server's userspace data path. Per-packet crypto
+// lives in the session layer; what remains here is deciding where an inner
+// IP packet goes — the routing table that binds inner address ranges to
+// peer identities, and the check that keeps a peer inside its own range.
 package dataplane
