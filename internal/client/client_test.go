@@ -78,11 +78,11 @@ func (ts *testServer) loop(eng *control.Engine) {
 		if err != nil {
 			continue // deadline or closed; loop re-checks stop
 		}
-		out, deliver, _ := eng.Handle(append([]byte(nil), buf[:n]...), from)
+		out, in, _ := eng.Handle(append([]byte(nil), buf[:n]...), from)
 		for _, o := range out {
 			_ = ts.conn.WriteTo(o.Packet, o.To)
 		}
-		for _, d := range deliver {
+		for _, d := range in.Data {
 			ts.delivered <- append([]byte(nil), d...)
 		}
 	}

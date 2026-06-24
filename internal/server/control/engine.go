@@ -22,6 +22,15 @@ type Outbound struct {
 	To     netip.AddrPort
 }
 
+// Inbound is what one authenticated packet yielded for the tunnel: the
+// inner payloads and the peer whose keys opened them. Peer is nil when
+// nothing was delivered, so a caller can never forward a payload without
+// knowing who is accountable for it.
+type Inbound struct {
+	Peer ed25519.PublicKey
+	Data [][]byte
+}
+
 // peer is one established session and its current address.
 type peer struct {
 	sess  *session.Session
@@ -71,9 +80,9 @@ func NewEngine(id crypto.SignKeypair, authorized handshake.Authorizer, now func(
 func (e *Engine) Peers() int { return len(e.byID) }
 
 // Handle processes one inbound packet from address from. It returns packets
-// to transmit and inner payloads to deliver to the TUN. Malformed,
-// unauthenticated, or unknown packets are dropped silently (nil, nil, nil).
-func (e *Engine) Handle(pkt []byte, from netip.AddrPort) (out []Outbound, deliver [][]byte, err error) {
+// to transmit and what to deliver to the TUN. Malformed, unauthenticated, or
+// unknown packets are dropped silently, yielding an empty Inbound.
+func (e *Engine) Handle(pkt []byte, from netip.AddrPort) (out []Outbound, in Inbound, err error) {
 	if typ, _, herr := wire.ParseHeader(pkt); herr == nil {
 		switch typ {
 		case wire.MsgInit:
@@ -81,40 +90,40 @@ func (e *Engine) Handle(pkt []byte, from netip.AddrPort) (out []Outbound, delive
 		case wire.MsgConfirm:
 			return e.handleConfirm(pkt, from)
 		default:
-			return nil, nil, nil // RESPOND/CHALLENGE are not server inbound
+			return nil, Inbound{}, nil // RESPOND/CHALLENGE are not server inbound
 		}
 	}
 	return e.handleData(pkt, from)
 }
 
-func (e *Engine) handleInit(pkt []byte, from netip.AddrPort) ([]Outbound, [][]byte, error) {
+func (e *Engine) handleInit(pkt []byte, from netip.AddrPort) ([]Outbound, Inbound, error) {
 	if e.guard != nil && len(e.pending) >= e.pendingLimit {
 		m, err := wire.DecodeInit(pkt)
 		if err != nil {
-			return nil, nil, nil
+			return nil, Inbound{}, nil
 		}
 		if !e.guard.Verify(addrKey(from), e.now(), m.NonceC, m.PowSol) {
 			ch := e.guard.Challenge(addrKey(from), e.now())
-			return []Outbound{{Packet: ch.Encode(nil), To: from}}, nil, nil
+			return []Outbound{{Packet: ch.Encode(nil), To: from}}, Inbound{}, nil
 		}
 	}
 	respond, pending, err := e.hs.RecvInit(pkt, e.now())
 	if err != nil {
-		return nil, nil, nil // bad INIT: drop without creating state
+		return nil, Inbound{}, nil // bad INIT: drop without creating state
 	}
 	e.pending[from] = pending
-	return []Outbound{{Packet: respond, To: from}}, nil, nil
+	return []Outbound{{Packet: respond, To: from}}, Inbound{}, nil
 }
 
-func (e *Engine) handleConfirm(pkt []byte, from netip.AddrPort) ([]Outbound, [][]byte, error) {
+func (e *Engine) handleConfirm(pkt []byte, from netip.AddrPort) ([]Outbound, Inbound, error) {
 	pending, ok := e.pending[from]
 	if !ok {
-		return nil, nil, nil // unsolicited CONFIRM
+		return nil, Inbound{}, nil // unsolicited CONFIRM
 	}
 	delete(e.pending, from)
 	res, err := pending.RecvConfirm(pkt)
 	if err != nil {
-		return nil, nil, nil // unauthorized or malformed
+		return nil, Inbound{}, nil // unauthorized or malformed
 	}
 	p := &peer{
 		sess: session.NewServerSession(res, e.id.PublicKey()),
@@ -123,23 +132,23 @@ func (e *Engine) handleConfirm(pkt []byte, from netip.AddrPort) ([]Outbound, [][
 	}
 	e.byID[string(res.PeerStatic)] = p
 	e.reindex(p)
-	return nil, nil, nil
+	return nil, Inbound{}, nil
 }
 
-func (e *Engine) handleData(pkt []byte, from netip.AddrPort) ([]Outbound, [][]byte, error) {
+func (e *Engine) handleData(pkt []byte, from netip.AddrPort) ([]Outbound, Inbound, error) {
 	if len(pkt) < wire.DataHeaderSize {
-		return nil, nil, nil
+		return nil, Inbound{}, nil
 	}
 	var tag wire.ChannelTag
 	copy(tag[:], pkt[:wire.ChannelTagSize])
 	p, ok := e.byTag[tag]
 	if !ok {
-		return nil, nil, nil // unknown channel
+		return nil, Inbound{}, nil // unknown channel
 	}
 
 	rcv, err := p.sess.Open(pkt)
 	if err != nil {
-		return nil, nil, nil // failed auth or replay: drop, no state change
+		return nil, Inbound{}, nil // failed auth or replay: drop, no state change
 	}
 
 	// The packet authenticated, so adopting a new source address is safe.
@@ -152,7 +161,7 @@ func (e *Engine) handleData(pkt []byte, from netip.AddrPort) ([]Outbound, [][]by
 	for _, r := range rcv.Replies {
 		out = append(out, Outbound{Packet: r, To: p.addr})
 	}
-	return out, rcv.Data, nil
+	return out, Inbound{Peer: p.id, Data: rcv.Data}, nil
 }
 
 // SealFor encrypts payload as a DATA frame for the peer with the given

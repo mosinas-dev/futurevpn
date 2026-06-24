@@ -101,12 +101,44 @@ func TestEngine_InboundDataDelivered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, deliver, err := h.eng.Handle(pkt, addr)
+	_, in, err := h.eng.Handle(pkt, addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(deliver) != 1 || !bytes.Equal(deliver[0], []byte("inner-packet")) {
-		t.Fatalf("delivered %v", deliver)
+	if len(in.Data) != 1 || !bytes.Equal(in.Data[0], []byte("inner-packet")) {
+		t.Fatalf("delivered %v", in.Data)
+	}
+}
+
+// Nothing downstream can hold a peer to its own address range unless the
+// delivery says which peer authenticated the packet.
+func TestEngine_DeliveryNamesSender(t *testing.T) {
+	h := newHarness(t, true)
+	addr := netip.MustParseAddrPort("198.51.100.7:1111")
+	cs := h.connect(t, addr)
+
+	pkt, err := cs.Seal(dataFrames("inner-packet"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, in, err := h.eng.Handle(pkt, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !in.Peer.Equal(h.clientID.PublicKey()) {
+		t.Fatalf("delivery attributed to %x, want %x", in.Peer, h.clientID.PublicKey())
+	}
+}
+
+// A packet that never authenticated names no one.
+func TestEngine_DroppedPacketNamesNobody(t *testing.T) {
+	h := newHarness(t, true)
+	_, in, err := h.eng.Handle(make([]byte, 64), netip.MustParseAddrPort("1.2.3.4:5"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.Peer != nil || in.Data != nil {
+		t.Fatalf("dropped packet produced a delivery: %v", in)
 	}
 }
 
@@ -161,9 +193,9 @@ func TestEngine_RoamingUpdatesAddress(t *testing.T) {
 func TestEngine_UnknownTagDropped(t *testing.T) {
 	h := newHarness(t, true)
 	junk := make([]byte, 64) // random tag, no session
-	out, deliver, err := h.eng.Handle(junk, netip.MustParseAddrPort("1.2.3.4:5"))
-	if err != nil || out != nil || deliver != nil {
-		t.Fatalf("junk not silently dropped: out=%v deliver=%v err=%v", out, deliver, err)
+	out, in, err := h.eng.Handle(junk, netip.MustParseAddrPort("1.2.3.4:5"))
+	if err != nil || out != nil || in.Data != nil {
+		t.Fatalf("junk not silently dropped: out=%v in=%v err=%v", out, in, err)
 	}
 }
 

@@ -50,9 +50,9 @@ func TestEngine_GuardChallengesUnderLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, deliver, err := h.eng.Handle(initMsg, addr)
-	if err != nil || deliver != nil {
-		t.Fatalf("Handle: deliver=%v err=%v", deliver, err)
+	out, in, err := h.eng.Handle(initMsg, addr)
+	if err != nil || in.Data != nil {
+		t.Fatalf("Handle: delivered=%v err=%v", in.Data, err)
 	}
 	if len(out) != 1 || msgTypeOf(t, out[0].Packet) != wire.MsgChallenge {
 		t.Fatalf("expected a CHALLENGE, got %v", out)
