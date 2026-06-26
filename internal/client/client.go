@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/mosinas-dev/futurevpn/internal/crypto"
@@ -29,10 +30,17 @@ const (
 var ErrHandshakeTimeout = errors.New("client: handshake timed out")
 
 // Conn is an established client tunnel over a transport.Conn.
+//
+// It is safe for concurrent use: the tunnel loop reads and writes from
+// different goroutines, and timers fire on their own. The session underneath
+// is single-threaded, so every call into it is serialized here — the lock is
+// never held across a blocking read.
 type Conn struct {
 	tr     transport.Conn
 	server netip.AddrPort
-	sess   *session.Session
+
+	mu   sync.Mutex
+	sess *session.Session
 }
 
 // Dial runs the handshake against server over tr and returns a live Conn.
@@ -129,7 +137,19 @@ func awaitReply(tr transport.Conn, server netip.AddrPort, hc *handshake.Client, 
 
 // Send transmits payload as a single DATA frame.
 func (c *Conn) Send(payload []byte) error {
-	pkt, err := c.sess.Seal([]wire.Frame{{Type: wire.FrameData, Payload: payload}})
+	return c.sealAndSend([]wire.Frame{{Type: wire.FrameData, Payload: payload}})
+}
+
+// Keepalive sends an empty frame to hold the path open: NAT mappings expire
+// on silence, and a tunnel that only listens would lose its return path.
+func (c *Conn) Keepalive() error {
+	return c.sealAndSend([]wire.Frame{{Type: wire.FrameKeepalive}})
+}
+
+func (c *Conn) sealAndSend(frames []wire.Frame) error {
+	c.mu.Lock()
+	pkt, err := c.sess.Seal(frames)
+	c.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -148,7 +168,9 @@ func (c *Conn) Recv(buf []byte) ([][]byte, error) {
 	if from != c.server {
 		return nil, nil
 	}
+	c.mu.Lock()
 	rcv, err := c.sess.Open(buf[:n])
+	c.mu.Unlock()
 	if err != nil {
 		return nil, nil // drop a bad packet, keep the tunnel alive
 	}
@@ -163,7 +185,9 @@ func (c *Conn) Recv(buf []byte) ([][]byte, error) {
 // Rekey initiates an epoch rotation, sending EPOCH_PROPOSE to the server.
 // The matching ACCEPT is processed transparently by a later Recv.
 func (c *Conn) Rekey() error {
+	c.mu.Lock()
 	pkt, err := c.sess.ProposeEpoch()
+	c.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -171,13 +195,36 @@ func (c *Conn) Rekey() error {
 }
 
 // Epoch reports the current key epoch.
-func (c *Conn) Epoch() uint32 { return c.sess.Epoch() }
+func (c *Conn) Epoch() uint32 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sess.Epoch()
+}
+
+// SentPackets reports how many packets the current epoch has sent, the
+// count a rotation policy watches.
+func (c *Conn) SentPackets() uint32 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sess.SendCounter()
+}
+
+// RekeyPending reports whether a rotation is still waiting to be accepted.
+func (c *Conn) RekeyPending() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sess.RekeyPending()
+}
 
 // SetReadDeadline bounds Recv, for idle-timeout and shutdown handling.
 func (c *Conn) SetReadDeadline(t time.Time) error { return c.tr.SetReadDeadline(t) }
 
 // Peer returns the authenticated server identity.
-func (c *Conn) Peer() ed25519.PublicKey { return c.sess.Peer() }
+func (c *Conn) Peer() ed25519.PublicKey {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sess.Peer()
+}
 
 // Close shuts down the underlying transport.
 func (c *Conn) Close() error { return c.tr.Close() }

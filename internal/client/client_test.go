@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -226,4 +227,147 @@ func recvData(t *testing.T, conn *client.Conn, within time.Duration) []byte {
 	}
 	t.Fatal("no data received within deadline")
 	return nil
+}
+
+// A keepalive carries no payload: it exists to hold the NAT mapping open,
+// and must leave the session in a state where data still flows.
+func TestConn_KeepaliveDeliversNothing(t *testing.T) {
+	clientID, _ := crypto.GenerateSignKeypair()
+	serverID, _ := crypto.GenerateSignKeypair()
+	ts := startServer(t, serverID, func(p ed25519.PublicKey) bool { return p.Equal(clientID.PublicKey()) })
+	conn := dialClient(t, ts, clientID, serverID.PublicKey())
+
+	for range 3 {
+		if err := conn.Keepalive(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := conn.Send([]byte("after keepalives")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-ts.delivered:
+		if !bytes.Equal(got, []byte("after keepalives")) {
+			t.Fatalf("server delivered %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("tunnel stopped carrying data after keepalives")
+	}
+	select {
+	case extra := <-ts.delivered:
+		t.Fatalf("keepalive surfaced as data: %q", extra)
+	default:
+	}
+}
+
+// The loop rotates on packet count and on a timer, so it needs to see how
+// far the current epoch has gone and whether a proposal is outstanding.
+func TestConn_RotationSignals(t *testing.T) {
+	clientID, _ := crypto.GenerateSignKeypair()
+	serverID, _ := crypto.GenerateSignKeypair()
+	ts := startServer(t, serverID, func(p ed25519.PublicKey) bool { return p.Equal(clientID.PublicKey()) })
+	conn := dialClient(t, ts, clientID, serverID.PublicKey())
+
+	if conn.SentPackets() != 0 || conn.RekeyPending() {
+		t.Fatalf("fresh tunnel: sent=%d pending=%v", conn.SentPackets(), conn.RekeyPending())
+	}
+	if err := conn.Send([]byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	if conn.SentPackets() != 1 {
+		t.Fatalf("sent counter = %d", conn.SentPackets())
+	}
+
+	if err := conn.Rekey(); err != nil {
+		t.Fatal(err)
+	}
+	if !conn.RekeyPending() {
+		t.Fatal("proposal not pending after Rekey")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for conn.RekeyPending() && time.Now().Before(deadline) {
+		_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		buf := make([]byte, 2048)
+		if _, err := conn.Recv(buf); err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatal(err)
+		}
+	}
+	if conn.RekeyPending() {
+		t.Fatal("proposal never accepted")
+	}
+	if conn.SentPackets() != 0 {
+		t.Fatalf("counter %d after rotation", conn.SentPackets())
+	}
+}
+
+// The tunnel loop reads and writes from different goroutines, so a Conn has
+// to tolerate that: this test exists for the race detector.
+func TestConn_ConcurrentSendAndRecv(t *testing.T) {
+	clientID, _ := crypto.GenerateSignKeypair()
+	serverID, _ := crypto.GenerateSignKeypair()
+	ts := startServer(t, serverID, func(p ed25519.PublicKey) bool { return p.Equal(clientID.PublicKey()) })
+	conn := dialClient(t, ts, clientID, serverID.PublicKey())
+
+	const rounds = 100
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+
+	wg.Add(1)
+	go func() { // outbound
+		defer wg.Done()
+		for range rounds {
+			if err := conn.Send([]byte("out")); err != nil {
+				return
+			}
+		}
+	}()
+
+	wg.Add(1)
+	go func() { // inbound
+		defer wg.Done()
+		buf := make([]byte, 2048)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+			if _, err := conn.Recv(buf); err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
+				return
+			}
+		}
+	}()
+
+	wg.Add(1)
+	go func() { // server side keeps traffic coming back
+		defer wg.Done()
+		for range rounds {
+			select {
+			case ts.sendReq <- sendCmd{peer: clientID.PublicKey(), payload: []byte("back")}:
+			case <-stop:
+				return
+			}
+		}
+	}()
+
+	// Drain deliveries so the server loop never blocks on its queue.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-ts.delivered:
+			case <-stop:
+				return
+			}
+		}
+	}()
+
+	time.Sleep(500 * time.Millisecond)
+	close(stop)
+	wg.Wait()
+	if conn.SentPackets() == 0 {
+		t.Fatal("nothing was sent")
+	}
 }

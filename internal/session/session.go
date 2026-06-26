@@ -89,6 +89,15 @@ func (s *Session) Peer() ed25519.PublicKey { return s.peer }
 // Epoch returns the current send epoch (both directions advance together).
 func (s *Session) Epoch() uint32 { return s.send.epoch }
 
+// SendCounter returns how many packets this epoch has sent. Rotation policy
+// lives in the loop that drives the tunnel, and this is what it counts.
+func (s *Session) SendCounter() uint32 { return s.send.counter }
+
+// RekeyPending reports whether a locally-initiated rotation is still waiting
+// for its EPOCH_ACCEPT, so a trigger that fires again does not pile another
+// proposal on top of it.
+func (s *Session) RekeyPending() bool { return s.pending != nil }
+
 // RecvTags returns the channel tags this session currently accepts inbound
 // packets under: the current epoch, plus the previous epoch while its grace
 // slot is retained. A server registry indexes sessions by these tags to
