@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/mosinas-dev/futurevpn/internal/crypto"
+	"github.com/mosinas-dev/futurevpn/internal/tun"
 	"gopkg.in/yaml.v3"
 )
 
@@ -30,6 +31,20 @@ type Tunnel struct {
 
 // Prefix returns the tunnel address as a parsed prefix.
 func (t Tunnel) Prefix() (netip.Prefix, error) { return netip.ParsePrefix(t.Address) }
+
+// Link renders the tunnel as the addressing to apply to device name. Both
+// binaries need the same description, so it is built in one place.
+func (t Tunnel) Link(name string) (tun.Link, error) {
+	addr, err := t.Prefix()
+	if err != nil {
+		return tun.Link{}, fmt.Errorf("config: tunnel.address: %w", err)
+	}
+	routes, err := t.RoutePrefixes()
+	if err != nil {
+		return tun.Link{}, err
+	}
+	return tun.Link{Name: name, Address: addr, MTU: t.MTU, Routes: routes}, nil
+}
 
 // RoutePrefixes returns the routes to steer into the tunnel.
 func (t Tunnel) RoutePrefixes() ([]netip.Prefix, error) {

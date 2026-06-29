@@ -2,12 +2,136 @@
 package main
 
 import (
+	"context"
+	"flag"
+	"fmt"
 	"log/slog"
+	"net/netip"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/mosinas-dev/futurevpn/internal/config"
+	"github.com/mosinas-dev/futurevpn/internal/pow"
+	"github.com/mosinas-dev/futurevpn/internal/server/control"
+	"github.com/mosinas-dev/futurevpn/internal/server/dataplane"
+	"github.com/mosinas-dev/futurevpn/internal/transport/rawudp"
+	"github.com/mosinas-dev/futurevpn/internal/tun"
+)
+
+// Admission control: below this many handshakes in flight the server
+// answers INIT directly; above it, every INIT must carry proof of work.
+const (
+	powDifficulty = 18
+	pendingLimit  = 64
 )
 
 func main() {
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	slog.SetDefault(logger)
-	slog.Info("gran-server: scaffold, no functionality yet")
+	cfgPath := flag.String("config", "/etc/gran/server.yaml", "path to the server config")
+	debug := flag.Bool("debug", false, "log dropped packets and other per-packet detail")
+	flag.Parse()
+
+	level := slog.LevelInfo
+	if *debug {
+		level = slog.LevelDebug
+	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	slog.SetDefault(log)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := run(ctx, *cfgPath, log); err != nil {
+		log.Error("gran-server", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
+	cfg, err := config.LoadServerConfig(cfgPath)
+	if err != nil {
+		return err
+	}
+	id, err := cfg.Keypair()
+	if err != nil {
+		return err
+	}
+	authorized, err := cfg.Authorizer()
+	if err != nil {
+		return err
+	}
+	routes, err := routeTable(cfg)
+	if err != nil {
+		return err
+	}
+	bind, err := listenAddr(cfg.Listen)
+	if err != nil {
+		return err
+	}
+
+	dev, err := tun.Open(tun.Config{Name: cfg.Tunnel.Name, MTU: cfg.Tunnel.MTU})
+	if err != nil {
+		return fmt.Errorf("open tun: %w", err)
+	}
+	link, err := cfg.Tunnel.Link(dev.Name())
+	if err != nil {
+		dev.Close()
+		return err
+	}
+	if err := tun.Configure(link); err != nil {
+		dev.Close()
+		return err
+	}
+
+	conn, err := rawudp.Listen(bind)
+	if err != nil {
+		dev.Close()
+		return fmt.Errorf("listen %s: %w", bind, err)
+	}
+
+	engine := control.NewEngine(id, authorized, time.Now)
+	guard, err := pow.NewGuard(powDifficulty)
+	if err != nil {
+		conn.Close()
+		dev.Close()
+		return err
+	}
+	engine.SetGuard(guard, pendingLimit)
+
+	log.Info("gran-server up",
+		"listen", bind,
+		"device", dev.Name(),
+		"address", link.Address,
+		"peers", len(cfg.Peers))
+
+	// The node owns the socket and the device from here on, closing both
+	// when it stops.
+	return dataplane.NewNode(conn, dev, engine, routes, log).Run(ctx)
+}
+
+// routeTable loads every configured peer into the routing table, refusing
+// to start if two peers claim the same inner addresses.
+func routeTable(cfg *config.ServerConfig) (*dataplane.Table, error) {
+	peers, err := cfg.PeerRoutes()
+	if err != nil {
+		return nil, err
+	}
+	table := dataplane.NewTable()
+	for _, p := range peers {
+		if err := table.Add(p.Public, p.Prefix); err != nil {
+			return nil, fmt.Errorf("peer route %s: %w", p.Prefix, err)
+		}
+	}
+	return table, nil
+}
+
+// listenAddr parses the bind address. A server binds a literal address, so
+// nothing is resolved here.
+func listenAddr(s string) (netip.AddrPort, error) {
+	ap, err := netip.ParseAddrPort(s)
+	if err != nil {
+		return netip.AddrPort{}, fmt.Errorf("listen %q: %w", s, err)
+	}
+	return ap, nil
 }

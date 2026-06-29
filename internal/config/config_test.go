@@ -258,3 +258,35 @@ func TestParseServerConfig_RejectsBadPeerAddress(t *testing.T) {
 		t.Fatal("malformed peer address accepted")
 	}
 }
+
+// Both binaries hand the same description to the platform, so the config
+// renders it once: parsed address, MTU and routes under a device name.
+func TestTunnel_Link(t *testing.T) {
+	cfg, err := config.ParseClientConfig(validClientYAML(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := cfg.Tunnel.Link("utun4")
+	if err != nil {
+		t.Fatalf("Link: %v", err)
+	}
+	if link.Name != "utun4" {
+		t.Fatalf("name %q", link.Name)
+	}
+	if link.Address.String() != "10.42.0.2/24" {
+		t.Fatalf("address %v", link.Address)
+	}
+	if link.MTU != 1380 {
+		t.Fatalf("mtu %d", link.MTU)
+	}
+	if len(link.Routes) != 1 || link.Routes[0].String() != "10.42.0.0/24" {
+		t.Fatalf("routes %v", link.Routes)
+	}
+}
+
+func TestTunnel_LinkRejectsBadAddress(t *testing.T) {
+	tn := config.Tunnel{Address: "10.42.0.2", MTU: 1380}
+	if _, err := tn.Link("utun4"); err == nil {
+		t.Fatal("address without a prefix length accepted")
+	}
+}
