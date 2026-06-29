@@ -22,9 +22,26 @@ const (
 
 // Tunnel describes the local TUN interface.
 type Tunnel struct {
+	Name    string   `yaml:"name"`    // interface name; empty lets the OS pick
 	Address string   `yaml:"address"` // CIDR, e.g. "10.42.0.2/24"
 	MTU     int      `yaml:"mtu"`
 	Routes  []string `yaml:"routes"` // CIDRs routed into the tunnel
+}
+
+// Prefix returns the tunnel address as a parsed prefix.
+func (t Tunnel) Prefix() (netip.Prefix, error) { return netip.ParsePrefix(t.Address) }
+
+// RoutePrefixes returns the routes to steer into the tunnel.
+func (t Tunnel) RoutePrefixes() ([]netip.Prefix, error) {
+	out := make([]netip.Prefix, 0, len(t.Routes))
+	for i, r := range t.Routes {
+		p, err := netip.ParsePrefix(r)
+		if err != nil {
+			return nil, fmt.Errorf("config: tunnel.routes[%d]: %w", i, err)
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 // ServerRef is the client's view of its server.
@@ -40,9 +57,49 @@ type ClientConfig struct {
 	Tunnel   Tunnel    `yaml:"tunnel"`
 }
 
-// Peer is one authorized client in a server config.
+// Peer is one authorized client in a server config. Address is the inner
+// range its key is allowed to use: the server routes those addresses to it
+// and refuses any other source from it.
 type Peer struct {
-	Public string `yaml:"public"`
+	Public  string `yaml:"public"`
+	Address string `yaml:"address"` // CIDR or a bare address (a host route)
+}
+
+// PeerRoute binds one peer identity to the inner prefix it owns.
+type PeerRoute struct {
+	Public ed25519.PublicKey
+	Prefix netip.Prefix
+}
+
+// parsePeerPrefix accepts either a CIDR or a bare address, which stands for
+// that host alone.
+func parsePeerPrefix(s string) (netip.Prefix, error) {
+	if p, err := netip.ParsePrefix(s); err == nil {
+		return p.Masked(), nil
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("%q is neither an address nor a prefix", s)
+	}
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
+}
+
+// PeerRoutes returns every peer with the inner prefix it owns, ready to
+// load into the server routing table.
+func (c *ServerConfig) PeerRoutes() ([]PeerRoute, error) {
+	out := make([]PeerRoute, 0, len(c.Peers))
+	for i, p := range c.Peers {
+		pub, err := ParsePublicKey(p.Public)
+		if err != nil {
+			return nil, fmt.Errorf("config: peers[%d].public: %w", i, err)
+		}
+		prefix, err := parsePeerPrefix(p.Address)
+		if err != nil {
+			return nil, fmt.Errorf("config: peers[%d].address: %w", i, err)
+		}
+		out = append(out, PeerRoute{Public: pub, Prefix: prefix})
+	}
+	return out, nil
 }
 
 // ServerConfig is the gran-server configuration.
@@ -130,6 +187,12 @@ func (c *ServerConfig) validate() error {
 	for i, p := range c.Peers {
 		if _, err := ParsePublicKey(p.Public); err != nil {
 			return fmt.Errorf("config: peers[%d].public: %w", i, err)
+		}
+		if p.Address == "" {
+			return fmt.Errorf("config: peers[%d].address is required", i)
+		}
+		if _, err := parsePeerPrefix(p.Address); err != nil {
+			return fmt.Errorf("config: peers[%d].address: %w", i, err)
 		}
 	}
 	return nil

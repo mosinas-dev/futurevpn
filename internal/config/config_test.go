@@ -51,7 +51,8 @@ func validServerYAML(t *testing.T) ([]byte, config.Identity) {
 		"tunnel:\n" +
 		"  address: \"10.42.0.1/24\"\n" +
 		"peers:\n" +
-		"  - public: \"" + c.Public + "\"\n")
+		"  - public: \"" + c.Public + "\"\n" +
+		"    address: \"10.42.0.2/32\"\n")
 	return y, c
 }
 
@@ -152,5 +153,108 @@ func TestLoadClientConfig_File(t *testing.T) {
 	}
 	if _, err := config.LoadClientConfig(filepath.Join(dir, "nope.yaml")); err == nil {
 		t.Fatal("expected error for missing file")
+	}
+}
+
+// The server binds each peer to the inner addresses its key may use, so the
+// peer entry carries a prefix and the config hands it over ready to route.
+func TestServerConfig_PeerRoutes(t *testing.T) {
+	c, s := twoIdentities(t)
+	y := []byte("" +
+		"listen: \"0.0.0.0:51820\"\n" +
+		"identity:\n" +
+		"  private: \"" + s.Private + "\"\n" +
+		"  public: \"" + s.Public + "\"\n" +
+		"tunnel:\n" +
+		"  name: \"gran0\"\n" +
+		"  address: \"10.42.0.1/24\"\n" +
+		"peers:\n" +
+		"  - public: \"" + c.Public + "\"\n" +
+		"    address: \"10.42.0.2/32\"\n")
+
+	cfg, err := config.ParseServerConfig(y)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if cfg.Tunnel.Name != "gran0" {
+		t.Fatalf("tunnel name %q", cfg.Tunnel.Name)
+	}
+	routes, err := cfg.PeerRoutes()
+	if err != nil {
+		t.Fatalf("PeerRoutes: %v", err)
+	}
+	if len(routes) != 1 {
+		t.Fatalf("%d routes, want 1", len(routes))
+	}
+	pub, err := config.ParsePublicKey(c.Public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !routes[0].Public.Equal(pub) {
+		t.Fatal("route bound to the wrong peer")
+	}
+	if routes[0].Prefix.String() != "10.42.0.2/32" {
+		t.Fatalf("prefix %v", routes[0].Prefix)
+	}
+}
+
+// A bare address is the common case for a single client, and means that one
+// host only.
+func TestServerConfig_PeerAddressWithoutMaskIsAHostRoute(t *testing.T) {
+	c, s := twoIdentities(t)
+	y := []byte("" +
+		"listen: \"0.0.0.0:51820\"\n" +
+		"identity:\n" +
+		"  private: \"" + s.Private + "\"\n" +
+		"  public: \"" + s.Public + "\"\n" +
+		"tunnel:\n" +
+		"  address: \"10.42.0.1/24\"\n" +
+		"peers:\n" +
+		"  - public: \"" + c.Public + "\"\n" +
+		"    address: \"10.42.0.2\"\n")
+
+	cfg, err := config.ParseServerConfig(y)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	routes, err := cfg.PeerRoutes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if routes[0].Prefix.String() != "10.42.0.2/32" {
+		t.Fatalf("prefix %v, want a host route", routes[0].Prefix)
+	}
+}
+
+func TestParseServerConfig_RejectsPeerWithoutAddress(t *testing.T) {
+	c, s := twoIdentities(t)
+	y := []byte("" +
+		"listen: \"0.0.0.0:51820\"\n" +
+		"identity:\n" +
+		"  private: \"" + s.Private + "\"\n" +
+		"  public: \"" + s.Public + "\"\n" +
+		"tunnel:\n" +
+		"  address: \"10.42.0.1/24\"\n" +
+		"peers:\n" +
+		"  - public: \"" + c.Public + "\"\n")
+	if _, err := config.ParseServerConfig(y); err == nil {
+		t.Fatal("peer without an inner address accepted")
+	}
+}
+
+func TestParseServerConfig_RejectsBadPeerAddress(t *testing.T) {
+	c, s := twoIdentities(t)
+	y := []byte("" +
+		"listen: \"0.0.0.0:51820\"\n" +
+		"identity:\n" +
+		"  private: \"" + s.Private + "\"\n" +
+		"  public: \"" + s.Public + "\"\n" +
+		"tunnel:\n" +
+		"  address: \"10.42.0.1/24\"\n" +
+		"peers:\n" +
+		"  - public: \"" + c.Public + "\"\n" +
+		"    address: \"not-an-address\"\n")
+	if _, err := config.ParseServerConfig(y); err == nil {
+		t.Fatal("malformed peer address accepted")
 	}
 }
