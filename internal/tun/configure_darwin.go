@@ -20,7 +20,7 @@ func linkCommands(l Link) ([][]string, error) {
 		[]string{"ifconfig", l.Name, "mtu", strconv.Itoa(l.MTU)},
 		[]string{"ifconfig", l.Name, "up"},
 	)
-	for _, r := range l.Routes {
+	for _, r := range extraRoutes(l) {
 		family := "-inet"
 		if !r.Addr().Is4() {
 			family = "-inet6"

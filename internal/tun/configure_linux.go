@@ -13,7 +13,7 @@ func linkCommands(l Link) ([][]string, error) {
 		{"ip", "link", "set", "dev", l.Name, "up"},
 		{"ip", "addr", "add", l.Address.String(), "dev", l.Name},
 	}
-	for _, r := range l.Routes {
+	for _, r := range extraRoutes(l) {
 		cmds = append(cmds, []string{"ip", "route", "add", r.String(), "dev", l.Name})
 	}
 	return cmds, nil

@@ -10,7 +10,7 @@ func testLink() Link {
 		Name:    "gran0",
 		Address: netip.MustParsePrefix("10.42.0.2/24"),
 		MTU:     1380,
-		Routes:  []netip.Prefix{netip.MustParsePrefix("10.42.0.0/24")},
+		Routes:  []netip.Prefix{netip.MustParsePrefix("10.99.0.0/16")},
 	}
 }
 

@@ -35,6 +35,21 @@ func Configure(l Link) error {
 	return nil
 }
 
+// extraRoutes drops the routes the address already provides: assigning
+// 10.42.0.2/24 makes the kernel install 10.42.0.0/24 by itself, and asking
+// for it a second time fails the whole interface.
+func extraRoutes(l Link) []netip.Prefix {
+	connected := l.Address.Masked()
+	out := make([]netip.Prefix, 0, len(l.Routes))
+	for _, r := range l.Routes {
+		if r.Masked() == connected {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
 // validateLink rejects a link description before any command runs, so a
 // half-configured interface is never left behind.
 func validateLink(l Link) error {
