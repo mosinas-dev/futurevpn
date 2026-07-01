@@ -22,6 +22,8 @@ var (
 	// ErrEpochInProgress means ProposeEpoch was called while a proposal is
 	// already outstanding.
 	ErrEpochInProgress = errors.New("session: epoch proposal already in progress")
+	// ErrNoProposal means ResendProposal was called with nothing outstanding.
+	ErrNoProposal = errors.New("session: no epoch proposal to resend")
 )
 
 // epochFramePayloadSize is X25519 pubkey || next-epoch uint32.
@@ -59,6 +61,13 @@ type Session struct {
 	prev *recvSlot // previous inbound epoch, kept to drain in-flight packets
 
 	pending *pendingEpoch
+	accept  *sentAccept
+}
+
+// sentAccept is kept so a proposal resent after a lost ACCEPT gets the same answer.
+type sentAccept struct {
+	peerEph []byte
+	packet  []byte
 }
 
 // NewClientSession builds the initiator's session: it sends on c2s and
@@ -223,11 +232,22 @@ func (s *Session) ProposeEpoch() ([]byte, error) {
 	return s.Seal([]wire.Frame{{Type: wire.FrameEpochPropose, Payload: epochPayload(eph.PublicKey(), next)}})
 }
 
+// ResendProposal seals the outstanding EPOCH_PROPOSE again with the same ephemeral.
+func (s *Session) ResendProposal() ([]byte, error) {
+	if s.pending == nil {
+		return nil, ErrNoProposal
+	}
+	return s.Seal([]wire.Frame{{Type: wire.FrameEpochPropose, Payload: epochPayload(s.pending.eph.PublicKey(), s.pending.nextEpoch)}})
+}
+
 // handlePropose responds to a peer's EPOCH_PROPOSE. It returns the
 // EPOCH_ACCEPT packet to send (sealed under the old epoch) before advancing,
 // or nil when the proposal is stale or lost to the tie-break.
 func (s *Session) handlePropose(payload []byte) ([]byte, error) {
 	peerEph, next, ok := parseEpochPayload(payload)
+	if ok && s.accept != nil && next == s.send.epoch && bytes.Equal(peerEph, s.accept.peerEph) {
+		return s.accept.packet, nil
+	}
 	if !ok || next != s.send.epoch+1 {
 		return nil, nil // malformed or stale: ignore
 	}
@@ -255,6 +275,7 @@ func (s *Session) handlePropose(payload []byte) ([]byte, error) {
 		return nil, err
 	}
 	s.advanceEpoch(ds)
+	s.accept = &sentAccept{peerEph: bytes.Clone(peerEph), packet: reply}
 	return reply, nil
 }
 

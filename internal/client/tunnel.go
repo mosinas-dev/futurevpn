@@ -18,6 +18,7 @@ const (
 	defaultKeepalive    = 20 * time.Second
 	defaultRekeyAfter   = 60 * time.Second
 	defaultRekeyPackets = 1 << 20
+	defaultRekeyRetry   = 2 * time.Second
 )
 
 // Policy is the timing side of running a tunnel: how often to speak when
@@ -29,6 +30,8 @@ type Policy struct {
 	RekeyAfter time.Duration
 	// RekeyPackets is how many packets an epoch may carry.
 	RekeyPackets uint32
+	// RekeyRetry is how long to wait for EPOCH_ACCEPT before proposing again.
+	RekeyRetry time.Duration
 }
 
 func (p Policy) withDefaults() Policy {
@@ -40,6 +43,9 @@ func (p Policy) withDefaults() Policy {
 	}
 	if p.RekeyPackets == 0 {
 		p.RekeyPackets = defaultRekeyPackets
+	}
+	if p.RekeyRetry <= 0 {
+		p.RekeyRetry = defaultRekeyRetry
 	}
 	return p
 }
@@ -92,6 +98,8 @@ func (t *Tunnel) Run(ctx context.Context) error {
 	defer keepalive.Stop()
 	rekey := time.NewTicker(t.policy.RekeyAfter)
 	defer rekey.Stop()
+	retry := time.NewTicker(t.policy.RekeyRetry)
+	defer retry.Stop()
 
 	for {
 		select {
@@ -104,14 +112,12 @@ func (t *Tunnel) Run(ctx context.Context) error {
 				t.log.Debug("keepalive", "err", err)
 			}
 		case <-rekey.C:
-			// On the timer we propose even with one outstanding: a lost
-			// ACCEPT would otherwise freeze the epoch forever.
 			t.rekey()
 		case <-t.spent:
-			// On volume we defer to the proposal already in flight,
-			// which would otherwise be replaced on every packet.
-			if !t.conn.RekeyPending() {
-				t.rekey()
+			t.rekey()
+		case <-retry.C:
+			if t.conn.RekeyPending() {
+				t.resendProposal()
 			}
 		}
 	}
@@ -156,9 +162,19 @@ func (t *Tunnel) readTunnel(ctx context.Context, failed chan<- error) {
 	}
 }
 
+// rekey leaves an outstanding proposal to the retry timer.
 func (t *Tunnel) rekey() {
+	if t.conn.RekeyPending() {
+		return
+	}
 	if err := t.conn.Rekey(); err != nil {
 		t.log.Debug("rekey", "err", err)
+	}
+}
+
+func (t *Tunnel) resendProposal() {
+	if err := t.conn.ResendProposal(); err != nil {
+		t.log.Debug("resend proposal", "err", err)
 	}
 }
 

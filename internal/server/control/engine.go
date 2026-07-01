@@ -31,6 +31,17 @@ type Inbound struct {
 	Data [][]byte
 }
 
+// pendingTTL covers the client's CONFIRM retries with room to spare.
+const pendingTTL = 15 * time.Second
+
+// sweepEvery keeps an INIT flood from paying for a full scan each.
+const sweepEvery = time.Second
+
+type pendingHandshake struct {
+	state   *handshake.ServerPending
+	expires time.Time
+}
+
 // peer is one established session and its current address.
 type peer struct {
 	sess  *session.Session
@@ -50,9 +61,10 @@ type Engine struct {
 	guard        *pow.Guard
 	pendingLimit int
 
-	byTag   map[wire.ChannelTag]*peer
-	byID    map[string]*peer
-	pending map[netip.AddrPort]*handshake.ServerPending
+	byTag     map[wire.ChannelTag]*peer
+	byID      map[string]*peer
+	pending   map[netip.AddrPort]pendingHandshake
+	lastSweep time.Time
 }
 
 // SetGuard enables PoW admission control: once pendingLimit handshakes are
@@ -72,7 +84,7 @@ func NewEngine(id crypto.SignKeypair, authorized handshake.Authorizer, now func(
 		now:     now,
 		byTag:   make(map[wire.ChannelTag]*peer),
 		byID:    make(map[string]*peer),
-		pending: make(map[netip.AddrPort]*handshake.ServerPending),
+		pending: make(map[netip.AddrPort]pendingHandshake),
 	}
 }
 
@@ -97,6 +109,7 @@ func (e *Engine) Handle(pkt []byte, from netip.AddrPort) (out []Outbound, in Inb
 }
 
 func (e *Engine) handleInit(pkt []byte, from netip.AddrPort) ([]Outbound, Inbound, error) {
+	e.sweepPending(e.now())
 	if e.guard != nil && len(e.pending) >= e.pendingLimit {
 		m, err := wire.DecodeInit(pkt)
 		if err != nil {
@@ -111,7 +124,7 @@ func (e *Engine) handleInit(pkt []byte, from netip.AddrPort) ([]Outbound, Inboun
 	if err != nil {
 		return nil, Inbound{}, nil // bad INIT: drop without creating state
 	}
-	e.pending[from] = pending
+	e.pending[from] = pendingHandshake{state: pending, expires: e.now().Add(pendingTTL)}
 	return []Outbound{{Packet: respond, To: from}}, Inbound{}, nil
 }
 
@@ -121,7 +134,10 @@ func (e *Engine) handleConfirm(pkt []byte, from netip.AddrPort) ([]Outbound, Inb
 		return nil, Inbound{}, nil // unsolicited CONFIRM
 	}
 	delete(e.pending, from)
-	res, err := pending.RecvConfirm(pkt)
+	if !e.now().Before(pending.expires) {
+		return nil, Inbound{}, nil
+	}
+	res, err := pending.state.RecvConfirm(pkt)
 	if err != nil {
 		return nil, Inbound{}, nil // unauthorized or malformed
 	}
@@ -180,6 +196,18 @@ func (e *Engine) SealFor(peerID ed25519.PublicKey, payload []byte) (Outbound, bo
 		e.reindex(p)
 	}
 	return Outbound{Packet: pkt, To: p.addr}, true, nil
+}
+
+func (e *Engine) sweepPending(now time.Time) {
+	if now.Sub(e.lastSweep) < sweepEvery {
+		return
+	}
+	e.lastSweep = now
+	for addr, p := range e.pending {
+		if !now.Before(p.expires) {
+			delete(e.pending, addr)
+		}
+	}
 }
 
 // addrKey canonicalizes a source address for PoW cookie derivation.

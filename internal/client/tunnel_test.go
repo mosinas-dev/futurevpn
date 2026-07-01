@@ -190,6 +190,35 @@ func TestTunnel_RotatesOnTimer(t *testing.T) {
 	}
 }
 
+// A lost EPOCH_ACCEPT must not freeze the epoch.
+func TestTunnel_RecoversFromLostAccept(t *testing.T) {
+	h := startTunnel(t, client.Policy{
+		RekeyAfter:   time.Hour,
+		RekeyPackets: 3,
+		RekeyRetry:   50 * time.Millisecond,
+	})
+	h.ts.dropReplies.Store(1)
+
+	for range 3 {
+		if _, err := h.kernel.Write(innerPacket(t, "10.42.0.2", "10.42.0.1", "spend")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for h.conn.Epoch() == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if h.conn.Epoch() == 0 {
+		t.Fatal("epoch never advanced after the ACCEPT was lost")
+	}
+
+	in := innerPacket(t, "10.42.0.1", "10.42.0.2", "down-after-rekey")
+	h.ts.sendReq <- sendCmd{peer: h.id.PublicKey(), payload: in}
+	if got := h.readKernel(t, 2*time.Second); !bytes.Equal(got, in) {
+		t.Fatalf("device got % x, want % x", got, in)
+	}
+}
+
 func TestTunnel_StopsOnCancel(t *testing.T) {
 	h := startTunnel(t, client.Policy{})
 	h.stop()

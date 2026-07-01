@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/mosinas-dev/futurevpn/internal/pow"
 	"github.com/mosinas-dev/futurevpn/internal/server/control"
 	"github.com/mosinas-dev/futurevpn/internal/transport/rawudp"
+	"github.com/mosinas-dev/futurevpn/internal/wire"
 )
 
 // testServer runs a control.Engine over a UDP socket in a single goroutine.
@@ -27,6 +29,11 @@ type testServer struct {
 	sendReq   chan sendCmd
 	stop      chan struct{}
 	done      chan struct{}
+
+	// dropReplies is how many of the next engine replies are lost.
+	dropReplies atomic.Int32
+	// dropConfirms is how many of the next CONFIRM messages are lost.
+	dropConfirms atomic.Int32
 }
 
 type sendCmd struct {
@@ -79,8 +86,16 @@ func (ts *testServer) loop(eng *control.Engine) {
 		if err != nil {
 			continue // deadline or closed; loop re-checks stop
 		}
+		if typ, _, err := wire.ParseHeader(buf[:n]); err == nil && typ == wire.MsgConfirm && ts.dropConfirms.Load() > 0 {
+			ts.dropConfirms.Add(-1)
+			continue
+		}
 		out, in, _ := eng.Handle(append([]byte(nil), buf[:n]...), from)
 		for _, o := range out {
+			if ts.dropReplies.Load() > 0 {
+				ts.dropReplies.Add(-1)
+				continue
+			}
 			_ = ts.conn.WriteTo(o.Packet, o.To)
 		}
 		for _, d := range in.Data {
@@ -129,6 +144,27 @@ func TestDial_AndDataExchange(t *testing.T) {
 	ts.sendReq <- sendCmd{peer: clientID.PublicKey(), payload: []byte("hello from server")}
 	if got := recvData(t, conn, 2*time.Second); !bytes.Equal(got, []byte("hello from server")) {
 		t.Fatalf("client received %q", got)
+	}
+}
+
+// A lost CONFIRM must not leave the client with a tunnel the server lacks.
+func TestDial_SurvivesLostConfirm(t *testing.T) {
+	clientID, _ := crypto.GenerateSignKeypair()
+	serverID, _ := crypto.GenerateSignKeypair()
+	ts := startServer(t, serverID, func(p ed25519.PublicKey) bool { return p.Equal(clientID.PublicKey()) })
+	ts.dropConfirms.Store(1)
+	conn := dialClient(t, ts, clientID, serverID.PublicKey())
+
+	if err := conn.Send([]byte("after lost confirm")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-ts.delivered:
+		if !bytes.Equal(got, []byte("after lost confirm")) {
+			t.Fatalf("server delivered %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("server never got the session the client thinks it has")
 	}
 }
 
@@ -268,14 +304,15 @@ func TestConn_RotationSignals(t *testing.T) {
 	ts := startServer(t, serverID, func(p ed25519.PublicKey) bool { return p.Equal(clientID.PublicKey()) })
 	conn := dialClient(t, ts, clientID, serverID.PublicKey())
 
-	if conn.SentPackets() != 0 || conn.RekeyPending() {
-		t.Fatalf("fresh tunnel: sent=%d pending=%v", conn.SentPackets(), conn.RekeyPending())
+	if conn.RekeyPending() {
+		t.Fatal("fresh tunnel has a pending proposal")
 	}
+	before := conn.SentPackets()
 	if err := conn.Send([]byte("one")); err != nil {
 		t.Fatal(err)
 	}
-	if conn.SentPackets() != 1 {
-		t.Fatalf("sent counter = %d", conn.SentPackets())
+	if conn.SentPackets() != before+1 {
+		t.Fatalf("sent counter = %d, want %d", conn.SentPackets(), before+1)
 	}
 
 	if err := conn.Rekey(); err != nil {

@@ -23,6 +23,7 @@ const (
 	maxPacketSize     = 2048
 	handshakeAttempts = 4
 	handshakeWait     = 1500 * time.Millisecond
+	pingNonceSize     = 4
 )
 
 // ErrHandshakeTimeout means the server did not respond within the retransmit
@@ -76,17 +77,60 @@ func Dial(tr transport.Conn, server netip.AddrPort, id crypto.SignKeypair, serve
 			}
 			continue
 		}
-		if err := tr.WriteTo(rep.confirm, server); err != nil {
+		sess := session.NewClientSession(rep.res, id.PublicKey())
+		if err := confirm(tr, server, sess, rep.confirm, buf); err != nil {
 			return nil, err
 		}
 		_ = tr.SetReadDeadline(time.Time{})
-		return &Conn{
-			tr:     tr,
-			server: server,
-			sess:   session.NewClientSession(rep.res, id.PublicKey()),
-		}, nil
+		return &Conn{tr: tr, server: server, sess: sess}, nil
 	}
 	return nil, ErrHandshakeTimeout
+}
+
+// confirm repeats CONFIRM and PING until a reply proves the server holds the session.
+func confirm(tr transport.Conn, server netip.AddrPort, sess *session.Session, confirmMsg, buf []byte) error {
+	for range handshakeAttempts {
+		if err := tr.WriteTo(confirmMsg, server); err != nil {
+			return err
+		}
+		ping, err := sess.Seal([]wire.Frame{{Type: wire.FramePing, Payload: make([]byte, pingNonceSize)}})
+		if err != nil {
+			return err
+		}
+		if err := tr.WriteTo(ping, server); err != nil {
+			return err
+		}
+		if err := tr.SetReadDeadline(time.Now().Add(handshakeWait)); err != nil {
+			return err
+		}
+		ok, err := awaitSession(tr, server, sess, buf)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+	}
+	return ErrHandshakeTimeout
+}
+
+// awaitSession reports whether a server packet opened under sess before the deadline.
+func awaitSession(tr transport.Conn, server netip.AddrPort, sess *session.Session, buf []byte) (bool, error) {
+	for {
+		n, from, err := tr.ReadFrom(buf)
+		if err != nil {
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				return false, nil
+			}
+			return false, err
+		}
+		if from != server {
+			continue
+		}
+		if _, err := sess.Open(buf[:n]); err == nil {
+			return true, nil
+		}
+	}
 }
 
 // reply is one server handshake reply: either a completed RESPOND (confirm
@@ -187,6 +231,17 @@ func (c *Conn) Recv(buf []byte) ([][]byte, error) {
 func (c *Conn) Rekey() error {
 	c.mu.Lock()
 	pkt, err := c.sess.ProposeEpoch()
+	c.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return c.tr.WriteTo(pkt, c.server)
+}
+
+// ResendProposal repeats the outstanding EPOCH_PROPOSE.
+func (c *Conn) ResendProposal() error {
+	c.mu.Lock()
+	pkt, err := c.sess.ResendProposal()
 	c.mu.Unlock()
 	if err != nil {
 		return err
