@@ -144,6 +144,12 @@ func (n *Node) deliver(peer ed25519.PublicKey, pkt []byte) {
 		n.log.Debug("undeliverable inner packet", "err", err)
 		return
 	}
+	if !routableSource(h.Src) {
+		// A kernel announcing itself on its own segment; the tunnel does
+		// not carry that, and it is not anyone pretending to be anyone.
+		n.log.Debug("dropping non-routable source", "src", h.Src)
+		return
+	}
 	if !n.routes.Owns(peer, h.Src) {
 		n.log.Warn("source address not routed to sender", "src", h.Src, "peer", peerID(peer))
 		return
@@ -151,6 +157,17 @@ func (n *Node) deliver(peer ed25519.PublicKey, pkt []byte) {
 	if _, err := n.dev.Write(pkt); err != nil {
 		n.log.Error("tun write", "err", err)
 	}
+}
+
+// routableSource reports whether an inner source address is one a tunnel
+// carries at all — anything link-local, multicast or otherwise local to a
+// segment never crosses it.
+func routableSource(a netip.Addr) bool {
+	return a.IsValid() &&
+		!a.IsUnspecified() &&
+		!a.IsLoopback() &&
+		!a.IsLinkLocalUnicast() &&
+		!a.IsMulticast()
 }
 
 // toPeer routes one inner packet from the kernel to the peer that owns its
