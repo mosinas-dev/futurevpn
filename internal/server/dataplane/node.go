@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"time"
 
 	"github.com/mosinas-dev/futurevpn/internal/server/control"
 	"github.com/mosinas-dev/futurevpn/internal/transport"
@@ -24,6 +25,9 @@ const (
 	// forwarder before it has to wait. Bounded on purpose: a burst that
 	// outpaces the forwarder should back up, not consume memory.
 	queueDepth = 64
+
+	// expireEvery is how often silent peers and abandoned handshakes are dropped.
+	expireEvery = 10 * time.Second
 )
 
 // Node is a running server: it carries packets between the transport and
@@ -72,12 +76,17 @@ func (n *Node) Run(ctx context.Context) error {
 	defer n.dev.Close()
 	defer n.tr.Close()
 
+	expire := time.NewTicker(expireEvery)
+	defer expire.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case err := <-failed:
 			return err
+		case <-expire.C:
+			n.eng.Expire()
 		case p := <-fromWire:
 			n.fromPeer(p.pkt, p.from)
 		case pkt := <-fromTUN:

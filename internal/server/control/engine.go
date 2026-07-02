@@ -35,6 +35,9 @@ type Inbound struct {
 // pendingTTL covers the client's CONFIRM retries with room to spare.
 const pendingTTL = 15 * time.Second
 
+// peerIdleTTL outlasts several missed client keepalives.
+const peerIdleTTL = 3 * time.Minute
+
 // sweepEvery keeps an INIT flood from paying for a full scan each.
 const sweepEvery = time.Second
 
@@ -52,6 +55,7 @@ type peer struct {
 	epoch uint32            // last epoch indexed in byTag
 	tags  []wire.ChannelTag // tags currently mapped to this peer
 	id    ed25519.PublicKey
+	seen  time.Time // last authenticated packet
 }
 
 // Engine is the server control plane. It is not safe for concurrent use; a
@@ -93,6 +97,21 @@ func NewEngine(id crypto.SignKeypair, authorized handshake.Authorizer, now func(
 
 // Peers reports the number of established sessions.
 func (e *Engine) Peers() int { return len(e.byID) }
+
+// Pending reports the number of handshakes waiting for CONFIRM.
+func (e *Engine) Pending() int { return len(e.pending) }
+
+// Expire forgets abandoned handshakes and peers silent for longer than
+// peerIdleTTL. The caller runs it periodically.
+func (e *Engine) Expire() {
+	now := e.now()
+	e.dropPending(now)
+	for _, p := range e.byID {
+		if now.Sub(p.seen) >= peerIdleTTL {
+			e.retire(p)
+		}
+	}
+}
 
 // Handle processes one inbound packet from address from. It returns packets
 // to transmit and what to deliver to the TUN. Malformed, unauthenticated, or
@@ -160,6 +179,7 @@ func (e *Engine) handleConfirm(pkt []byte, from netip.AddrPort) ([]Outbound, Inb
 		sess: session.NewServerSession(res, e.id.PublicKey()),
 		addr: from,
 		id:   res.PeerStatic,
+		seen: e.now(),
 	}
 	e.byID[string(res.PeerStatic)] = p
 	e.reindex(p)
@@ -184,6 +204,7 @@ func (e *Engine) handleData(pkt []byte, from netip.AddrPort) ([]Outbound, Inboun
 
 	// The packet authenticated, so adopting a new source address is safe.
 	p.addr = from
+	p.seen = e.now()
 	if p.sess.Epoch() != p.epoch {
 		e.reindex(p)
 	}
@@ -217,6 +238,10 @@ func (e *Engine) sweepPending(now time.Time) {
 	if now.Sub(e.lastSweep) < sweepEvery {
 		return
 	}
+	e.dropPending(now)
+}
+
+func (e *Engine) dropPending(now time.Time) {
 	e.lastSweep = now
 	for addr, p := range e.pending {
 		if !now.Before(p.expires) {

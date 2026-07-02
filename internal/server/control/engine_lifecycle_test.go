@@ -85,3 +85,60 @@ func sendData(t *testing.T, h harness, s *session.Session, from netip.AddrPort, 
 	}
 	return len(in.Data) == 1 && string(in.Data[0]) == payload
 }
+
+// A peer that has gone silent is forgotten, along with its keys.
+func TestEngine_IdlePeerExpires(t *testing.T) {
+	h := newClockHarness(t)
+	addr := netip.MustParseAddrPort("198.51.100.7:1111")
+	s := h.connect(t, addr)
+
+	h.skew = time.Hour
+	h.eng.Expire()
+	if h.eng.Peers() != 0 {
+		t.Fatalf("silent peer kept: %d peers", h.eng.Peers())
+	}
+	if sendData(t, h.harness, s, addr, "late") {
+		t.Fatal("expired session still delivers")
+	}
+}
+
+// Any authenticated packet keeps a peer alive.
+func TestEngine_ActivePeerKept(t *testing.T) {
+	h := newClockHarness(t)
+	addr := netip.MustParseAddrPort("198.51.100.7:1111")
+	s := h.connect(t, addr)
+
+	h.skew = 2 * time.Minute
+	if !sendData(t, h.harness, s, addr, "still here") {
+		t.Fatal("session does not deliver")
+	}
+	h.skew = 4 * time.Minute
+	h.eng.Expire()
+	if h.eng.Peers() != 1 {
+		t.Fatal("active peer expired")
+	}
+}
+
+// Expire also drops abandoned handshakes without waiting for the next INIT.
+func TestEngine_ExpireSweepsPending(t *testing.T) {
+	h := newClockHarness(t)
+	h.abandonInit(t, netip.MustParseAddrPort("198.51.100.7:1111"))
+	if h.eng.Pending() != 1 {
+		t.Fatalf("expected 1 pending handshake, got %d", h.eng.Pending())
+	}
+	h.skew = time.Minute
+	h.eng.Expire()
+	if h.eng.Pending() != 0 {
+		t.Fatalf("abandoned handshake kept: %d pending", h.eng.Pending())
+	}
+}
+
+// A peer that has just connected is not mistaken for a silent one.
+func TestEngine_FreshPeerSurvivesExpire(t *testing.T) {
+	h := newClockHarness(t)
+	h.connect(t, netip.MustParseAddrPort("198.51.100.7:1111"))
+	h.eng.Expire()
+	if h.eng.Peers() != 1 {
+		t.Fatal("fresh peer expired")
+	}
+}
