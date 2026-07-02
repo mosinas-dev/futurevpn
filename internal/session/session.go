@@ -125,6 +125,8 @@ func (s *Session) RecvTags() []wire.ChannelTag {
 type Received struct {
 	Data    [][]byte
 	Replies [][]byte
+	// Closed is set when the peer ended the session with CLOSE.
+	Closed bool
 }
 
 // Seal encodes frames into a new outbound data packet under the current
@@ -210,6 +212,8 @@ func (s *Session) dispatch(f wire.Frame, rcv *Received) error {
 		}
 	case wire.FrameEpochAccept:
 		return s.handleAccept(f.Payload)
+	case wire.FrameClose:
+		rcv.Closed = true
 	default:
 		// Unknown frame types are ignored for forward compatibility.
 	}

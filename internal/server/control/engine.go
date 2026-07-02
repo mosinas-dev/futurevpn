@@ -202,6 +202,11 @@ func (e *Engine) handleData(pkt []byte, from netip.AddrPort) ([]Outbound, Inboun
 		return nil, Inbound{}, nil // failed auth or replay: drop, no state change
 	}
 
+	if rcv.Closed {
+		e.retire(p)
+		return nil, Inbound{Peer: p.id, Data: rcv.Data}, nil
+	}
+
 	// The packet authenticated, so adopting a new source address is safe.
 	p.addr = from
 	p.seen = e.now()

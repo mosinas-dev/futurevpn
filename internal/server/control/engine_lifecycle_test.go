@@ -8,6 +8,7 @@ import (
 
 	"github.com/mosinas-dev/futurevpn/internal/handshake"
 	"github.com/mosinas-dev/futurevpn/internal/session"
+	"github.com/mosinas-dev/futurevpn/internal/wire"
 )
 
 // A retransmitted INIT gets the same RESPOND, so the CONFIRM built from the
@@ -140,5 +141,26 @@ func TestEngine_FreshPeerSurvivesExpire(t *testing.T) {
 	h.eng.Expire()
 	if h.eng.Peers() != 1 {
 		t.Fatal("fresh peer expired")
+	}
+}
+
+// CLOSE ends the session at once instead of waiting for it to go idle.
+func TestEngine_CloseRetiresPeer(t *testing.T) {
+	h := newHarness(t, true)
+	addr := netip.MustParseAddrPort("198.51.100.7:1111")
+	s := h.connect(t, addr)
+
+	pkt, err := s.Seal([]wire.Frame{{Type: wire.FrameClose, Payload: []byte{0, 0}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.eng.Handle(pkt, addr); err != nil {
+		t.Fatal(err)
+	}
+	if h.eng.Peers() != 0 {
+		t.Fatal("closed peer kept")
+	}
+	if sendData(t, h, s, addr, "after close") {
+		t.Fatal("closed session still delivers")
 	}
 }
