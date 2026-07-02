@@ -55,8 +55,7 @@ func (h *clockHarness) abandonInit(t *testing.T, addr netip.AddrPort) []control.
 // Expired handshakes stop counting toward the proof-of-work limit.
 func TestEngine_AbandonedHandshakesExpire(t *testing.T) {
 	h := newClockHarness(t)
-	// A zero solution must never pass by luck here.
-	g, err := pow.NewGuard(32)
+	g, err := pow.NewGuard(unsolvableDifficulty)
 	if err != nil {
 		t.Fatal(err)
 	}
