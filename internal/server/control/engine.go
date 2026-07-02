@@ -5,6 +5,7 @@
 package control
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"net/netip"
 	"time"
@@ -39,6 +40,8 @@ const sweepEvery = time.Second
 
 type pendingHandshake struct {
 	state   *handshake.ServerPending
+	init    []byte
+	respond []byte
 	expires time.Time
 }
 
@@ -110,6 +113,10 @@ func (e *Engine) Handle(pkt []byte, from netip.AddrPort) (out []Outbound, in Inb
 
 func (e *Engine) handleInit(pkt []byte, from netip.AddrPort) ([]Outbound, Inbound, error) {
 	e.sweepPending(e.now())
+	if p, ok := e.pending[from]; ok && e.now().Before(p.expires) && bytes.Equal(p.init, pkt) {
+		// The client retransmits INIT when RESPOND is slow: a new key exchange would orphan its CONFIRM.
+		return []Outbound{{Packet: p.respond, To: from}}, Inbound{}, nil
+	}
 	if e.guard != nil && len(e.pending) >= e.pendingLimit {
 		m, err := wire.DecodeInit(pkt)
 		if err != nil {
@@ -124,7 +131,12 @@ func (e *Engine) handleInit(pkt []byte, from netip.AddrPort) ([]Outbound, Inboun
 	if err != nil {
 		return nil, Inbound{}, nil // bad INIT: drop without creating state
 	}
-	e.pending[from] = pendingHandshake{state: pending, expires: e.now().Add(pendingTTL)}
+	e.pending[from] = pendingHandshake{
+		state:   pending,
+		init:    bytes.Clone(pkt),
+		respond: respond,
+		expires: e.now().Add(pendingTTL),
+	}
 	return []Outbound{{Packet: respond, To: from}}, Inbound{}, nil
 }
 
