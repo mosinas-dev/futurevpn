@@ -153,6 +153,9 @@ func (e *Engine) handleConfirm(pkt []byte, from netip.AddrPort) ([]Outbound, Inb
 	if err != nil {
 		return nil, Inbound{}, nil // unauthorized or malformed
 	}
+	if old, ok := e.byID[string(res.PeerStatic)]; ok {
+		e.retire(old)
+	}
 	p := &peer{
 		sess: session.NewServerSession(res, e.id.PublicKey()),
 		addr: from,
@@ -219,6 +222,19 @@ func (e *Engine) sweepPending(now time.Time) {
 		if !now.Before(p.expires) {
 			delete(e.pending, addr)
 		}
+	}
+}
+
+// retire forgets p and every channel tag that still points at it.
+func (e *Engine) retire(p *peer) {
+	for _, t := range p.tags {
+		if e.byTag[t] == p {
+			delete(e.byTag, t)
+		}
+	}
+	p.tags = nil
+	if e.byID[string(p.id)] == p {
+		delete(e.byID, string(p.id))
 	}
 }
 
