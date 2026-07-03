@@ -27,8 +27,12 @@ type testServer struct {
 	conn      *rawudp.Conn
 	delivered chan []byte
 	sendReq   chan sendCmd
+	restart   chan struct{}
+	peersReq  chan chan int
 	stop      chan struct{}
 	done      chan struct{}
+
+	newEngine func() *control.Engine
 
 	// dropReplies is how many of the next engine replies are lost.
 	dropReplies atomic.Int32
@@ -47,18 +51,23 @@ func startServer(t *testing.T, id crypto.SignKeypair, allow func(ed25519.PublicK
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng := control.NewEngine(id, allow, time.Now)
-	for _, opt := range opts {
-		opt(eng)
-	}
 	ts := &testServer{
 		conn:      conn,
 		delivered: make(chan []byte, 16),
 		sendReq:   make(chan sendCmd, 16),
+		restart:   make(chan struct{}),
+		peersReq:  make(chan chan int),
 		stop:      make(chan struct{}),
 		done:      make(chan struct{}),
+		newEngine: func() *control.Engine {
+			eng := control.NewEngine(id, allow, time.Now)
+			for _, opt := range opts {
+				opt(eng)
+			}
+			return eng
+		},
 	}
-	go ts.loop(eng)
+	go ts.loop(ts.newEngine())
 	t.Cleanup(func() {
 		close(ts.stop)
 		conn.Close()
@@ -78,6 +87,10 @@ func (ts *testServer) loop(eng *control.Engine) {
 			if out, ok, _ := eng.SealFor(cmd.peer, cmd.payload); ok {
 				_ = ts.conn.WriteTo(out.Packet, out.To)
 			}
+		case <-ts.restart:
+			eng = ts.newEngine()
+		case reply := <-ts.peersReq:
+			reply <- eng.Peers()
 		default:
 		}
 
@@ -105,6 +118,15 @@ func (ts *testServer) loop(eng *control.Engine) {
 }
 
 func (ts *testServer) addr() netip.AddrPort { return ts.conn.LocalAddr() }
+
+// forget simulates a server restart: every session is lost, the identity stays.
+func (ts *testServer) forget() { ts.restart <- struct{}{} }
+
+func (ts *testServer) peers() int {
+	reply := make(chan int)
+	ts.peersReq <- reply
+	return <-reply
+}
 
 func dialClient(t *testing.T, ts *testServer, id crypto.SignKeypair, serverPub ed25519.PublicKey) *client.Conn {
 	t.Helper()

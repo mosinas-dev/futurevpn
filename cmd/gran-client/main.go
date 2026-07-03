@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/mosinas-dev/futurevpn/internal/client"
 	"github.com/mosinas-dev/futurevpn/internal/config"
+	"github.com/mosinas-dev/futurevpn/internal/crypto"
 	"github.com/mosinas-dev/futurevpn/internal/transport/rawudp"
 	"github.com/mosinas-dev/futurevpn/internal/tun"
 )
@@ -57,15 +59,9 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 		return err
 	}
 
-	// An ephemeral local port: the server learns our address from the
-	// handshake and follows it if it changes.
-	sock, err := rawudp.Listen(netip.AddrPort{})
+	dial := dialer(server, id, serverPub)
+	conn, err := dial(ctx)
 	if err != nil {
-		return fmt.Errorf("open socket: %w", err)
-	}
-	conn, err := client.Dial(sock, server, id, serverPub)
-	if err != nil {
-		sock.Close()
 		return fmt.Errorf("dial %s: %w", server, err)
 	}
 
@@ -94,7 +90,30 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 
 	// The tunnel owns the connection and the device from here on, closing
 	// both when it stops.
-	return client.NewTunnel(conn, dev, client.Policy{}, log).Run(ctx)
+	tunnel := client.NewTunnel(conn, dev, client.Policy{}, log)
+	tunnel.SetRedial(dial)
+	return tunnel.Run(ctx)
+}
+
+// dialer handshakes over a fresh socket each time. An ephemeral local port:
+// the server learns our address from the handshake and follows it if it
+// changes.
+func dialer(server netip.AddrPort, id crypto.SignKeypair, serverPub ed25519.PublicKey) client.Dialer {
+	return func(ctx context.Context) (*client.Conn, error) {
+		sock, err := rawudp.Listen(netip.AddrPort{})
+		if err != nil {
+			return nil, fmt.Errorf("open socket: %w", err)
+		}
+		// Closing the socket is the only way to cut a handshake short.
+		stop := context.AfterFunc(ctx, func() { sock.Close() })
+		conn, err := client.Dial(sock, server, id, serverPub)
+		stop()
+		if err != nil {
+			sock.Close()
+			return nil, err
+		}
+		return conn, nil
+	}
 }
 
 // resolveServer turns the configured host:port into an address to dial.

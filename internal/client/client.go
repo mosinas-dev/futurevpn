@@ -24,6 +24,7 @@ const (
 	handshakeAttempts = 4
 	handshakeWait     = 1500 * time.Millisecond
 	pingNonceSize     = 4
+	closeCodeSize     = 2
 )
 
 // ErrHandshakeTimeout means the server did not respond within the retransmit
@@ -40,8 +41,9 @@ type Conn struct {
 	tr     transport.Conn
 	server netip.AddrPort
 
-	mu   sync.Mutex
-	sess *session.Session
+	mu    sync.Mutex
+	sess  *session.Session
+	heard time.Time // last packet from the server that authenticated
 }
 
 // Dial runs the handshake against server over tr and returns a live Conn.
@@ -82,7 +84,7 @@ func Dial(tr transport.Conn, server netip.AddrPort, id crypto.SignKeypair, serve
 			return nil, err
 		}
 		_ = tr.SetReadDeadline(time.Time{})
-		return &Conn{tr: tr, server: server, sess: sess}, nil
+		return &Conn{tr: tr, server: server, sess: sess, heard: time.Now()}, nil
 	}
 	return nil, ErrHandshakeTimeout
 }
@@ -184,6 +186,23 @@ func (c *Conn) Send(payload []byte) error {
 	return c.sealAndSend([]wire.Frame{{Type: wire.FrameData, Payload: payload}})
 }
 
+// Ping asks the server for a PONG, proving the session is still alive.
+func (c *Conn) Ping() error {
+	return c.sealAndSend([]wire.Frame{{Type: wire.FramePing, Payload: make([]byte, pingNonceSize)}})
+}
+
+// SendClose tells the server the session is over, so it can drop it at once.
+func (c *Conn) SendClose() error {
+	return c.sealAndSend([]wire.Frame{{Type: wire.FrameClose, Payload: make([]byte, closeCodeSize)}})
+}
+
+// Heard reports when the server was last heard from under this session.
+func (c *Conn) Heard() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.heard
+}
+
 // Keepalive sends an empty frame to hold the path open: NAT mappings expire
 // on silence, and a tunnel that only listens would lose its return path.
 func (c *Conn) Keepalive() error {
@@ -214,6 +233,9 @@ func (c *Conn) Recv(buf []byte) ([][]byte, error) {
 	}
 	c.mu.Lock()
 	rcv, err := c.sess.Open(buf[:n])
+	if err == nil {
+		c.heard = time.Now()
+	}
 	c.mu.Unlock()
 	if err != nil {
 		return nil, nil // drop a bad packet, keep the tunnel alive

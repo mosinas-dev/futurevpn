@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/binary"
+	"errors"
 	"log/slog"
 	"net/netip"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/mosinas-dev/futurevpn/internal/client"
 	"github.com/mosinas-dev/futurevpn/internal/crypto"
+	"github.com/mosinas-dev/futurevpn/internal/transport/rawudp"
 	"github.com/mosinas-dev/futurevpn/internal/tun"
 )
 
@@ -62,6 +64,34 @@ func (h *tunnelHarness) wait(t *testing.T) error {
 // device with the given policy.
 func startTunnel(t *testing.T, p client.Policy) *tunnelHarness {
 	t.Helper()
+	return runTunnel(t, p, nil)
+}
+
+// startRedialingTunnel is startTunnel with a tunnel that reconnects on its own.
+func startRedialingTunnel(t *testing.T, p client.Policy) *tunnelHarness {
+	t.Helper()
+	return runTunnel(t, p, redialTo)
+}
+
+// redialTo handshakes with the test server over a fresh socket.
+func redialTo(ts *testServer, id crypto.SignKeypair, serverPub ed25519.PublicKey) client.Dialer {
+	return func(context.Context) (*client.Conn, error) {
+		cc, err := rawudp.Listen(netip.AddrPort{})
+		if err != nil {
+			return nil, err
+		}
+		conn, err := client.Dial(cc, ts.addr(), id, serverPub)
+		if err != nil {
+			cc.Close()
+		}
+		return conn, err
+	}
+}
+
+type redialFactory func(ts *testServer, id crypto.SignKeypair, serverPub ed25519.PublicKey) client.Dialer
+
+func runTunnel(t *testing.T, p client.Policy, redial redialFactory) *tunnelHarness {
+	t.Helper()
 	clientID, _ := crypto.GenerateSignKeypair()
 	serverID, _ := crypto.GenerateSignKeypair()
 	ts := startServer(t, serverID, func(pub ed25519.PublicKey) bool { return pub.Equal(clientID.PublicKey()) })
@@ -69,6 +99,9 @@ func startTunnel(t *testing.T, p client.Policy) *tunnelHarness {
 
 	dev, kernel := tun.Pair("gran-test", tunnelMTU)
 	tunnel := client.NewTunnel(conn, dev, p, slog.New(slog.DiscardHandler))
+	if redial != nil {
+		tunnel.SetRedial(redial(ts, clientID, serverID.PublicKey()))
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &tunnelHarness{
@@ -221,6 +254,114 @@ func TestTunnel_RecoversFromLostAccept(t *testing.T) {
 
 func TestTunnel_StopsOnCancel(t *testing.T) {
 	h := startTunnel(t, client.Policy{})
+	h.stop()
+	if err := h.wait(t); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+}
+
+// livenessPolicy probes often and declares the server dead quickly.
+var livenessPolicy = client.Policy{Keepalive: 30 * time.Millisecond, DeadAfter: 300 * time.Millisecond}
+
+// A live but idle server answers the probes, so the tunnel stays up.
+func TestTunnel_IdleTunnelStaysUp(t *testing.T) {
+	h := startTunnel(t, livenessPolicy)
+	select {
+	case err := <-h.errc:
+		t.Fatalf("idle tunnel stopped: %v", err)
+	case <-time.After(time.Second):
+	}
+}
+
+// A server that stops answering is declared dead.
+func TestTunnel_DetectsDeadServer(t *testing.T) {
+	h := startTunnel(t, livenessPolicy)
+	h.ts.dropReplies.Store(1 << 30)
+	if err := h.wait(t); !errors.Is(err, client.ErrSessionDead) {
+		t.Fatalf("Run: %v, want ErrSessionDead", err)
+	}
+}
+
+// After the server loses the session, the tunnel handshakes again and
+// traffic flows without touching the device.
+func TestTunnel_ReconnectsAfterServerRestart(t *testing.T) {
+	h := startRedialingTunnel(t, livenessPolicy)
+	h.ts.forget()
+
+	pkt := innerPacket(t, "10.42.0.2", "10.42.0.1", "after-restart")
+	deadline := time.After(5 * time.Second)
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case got := <-h.ts.delivered:
+			if bytes.Equal(got, pkt) {
+				return
+			}
+		case <-tick.C:
+			if _, err := h.kernel.Write(pkt); err != nil {
+				t.Fatal(err)
+			}
+		case err := <-h.errc:
+			t.Fatalf("tunnel stopped instead of reconnecting: %v", err)
+		case <-deadline:
+			t.Fatal("traffic never resumed after the server restart")
+		}
+	}
+}
+
+// Stopping the tunnel tells the server, which drops the session at once.
+func TestTunnel_ClosesSessionOnStop(t *testing.T) {
+	h := startTunnel(t, client.Policy{})
+	if h.ts.peers() != 1 {
+		t.Fatal("no session before stop")
+	}
+	h.stop()
+	if err := h.wait(t); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for h.ts.peers() != 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := h.ts.peers(); n != 0 {
+		t.Fatalf("server still holds %d sessions after the client stopped", n)
+	}
+}
+
+// At the default ratio of three probes per DeadAfter, one lost reply is not fatal.
+func TestTunnel_SurvivesOneLostProbe(t *testing.T) {
+	h := startTunnel(t, client.Policy{Keepalive: 100 * time.Millisecond, DeadAfter: time.Nanosecond})
+	for range 5 {
+		time.Sleep(100 * time.Millisecond)
+		h.ts.dropReplies.Store(1)
+		select {
+		case err := <-h.errc:
+			t.Fatalf("one lost reply killed the tunnel: %v", err)
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// Stopping while the server is unreachable does not wait for the redial.
+func TestTunnel_StopsDuringReconnect(t *testing.T) {
+	dialing := make(chan struct{}, 1)
+	h := runTunnel(t, livenessPolicy, func(*testServer, crypto.SignKeypair, ed25519.PublicKey) client.Dialer {
+		return func(ctx context.Context) (*client.Conn, error) {
+			select {
+			case dialing <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+	})
+	h.ts.dropReplies.Store(1 << 30)
+	select {
+	case <-dialing:
+	case <-time.After(2 * time.Second):
+		t.Fatal("tunnel never started to reconnect")
+	}
 	h.stop()
 	if err := h.wait(t); err != nil {
 		t.Fatalf("Run: %v", err)
