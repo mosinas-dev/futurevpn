@@ -16,6 +16,7 @@ import (
 	"github.com/mosinas-dev/futurevpn/internal/pow"
 	"github.com/mosinas-dev/futurevpn/internal/server/control"
 	"github.com/mosinas-dev/futurevpn/internal/server/dataplane"
+	"github.com/mosinas-dev/futurevpn/internal/server/nat"
 	"github.com/mosinas-dev/futurevpn/internal/transport/rawudp"
 	"github.com/mosinas-dev/futurevpn/internal/tun"
 )
@@ -79,9 +80,32 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 		dev.Close()
 		return err
 	}
-	if err := tun.Configure(link); err != nil {
+	undo, err := tun.Configure(link)
+	if err != nil {
 		dev.Close()
 		return err
+	}
+	defer func() {
+		if err := undo(); err != nil {
+			log.Error("restore network settings", "err", err)
+		}
+	}()
+	if cfg.NAT.Enable {
+		sources, err := natSources(link.Address, cfg)
+		if err != nil {
+			dev.Close()
+			return err
+		}
+		undoNAT, err := nat.Enable(nat.Config{Sources: sources, Egress: cfg.NAT.Egress})
+		if err != nil {
+			dev.Close()
+			return err
+		}
+		defer func() {
+			if err := undoNAT(); err != nil {
+				log.Error("remove nat", "err", err)
+			}
+		}()
 	}
 
 	conn, err := rawudp.Listen(bind)
@@ -103,11 +127,24 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 		"listen", bind,
 		"device", dev.Name(),
 		"address", link.Address,
-		"peers", len(cfg.Peers))
+		"peers", len(cfg.Peers),
+		"nat", cfg.NAT.Enable)
 
 	// The node owns the socket and the device from here on, closing both
 	// when it stops.
 	return dataplane.NewNode(conn, dev, engine, routes, log).Run(ctx)
+}
+
+func natSources(tunnel netip.Prefix, cfg *config.ServerConfig) ([]netip.Prefix, error) {
+	peers, err := cfg.PeerRoutes()
+	if err != nil {
+		return nil, err
+	}
+	out := []netip.Prefix{tunnel.Masked()}
+	for _, p := range peers {
+		out = append(out, p.Prefix)
+	}
+	return out, nil
 }
 
 // routeTable loads every configured peer into the routing table, refusing

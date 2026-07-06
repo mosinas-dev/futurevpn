@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/mosinas-dev/futurevpn/internal/config"
@@ -64,5 +65,21 @@ func TestListenAddr(t *testing.T) {
 	}
 	if _, err := listenAddr("example.com:51820"); err == nil {
 		t.Fatal("a name accepted where a bind address is required")
+	}
+}
+
+func TestNatSources_IncludePeerPrefixes(t *testing.T) {
+	cfg := testConfig(t, peerEntry(t, "10.42.0.2"), peerEntry(t, "10.42.1.0/24"))
+	got, err := natSources(netip.MustParsePrefix("10.42.0.1/24"), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []netip.Prefix{
+		netip.MustParsePrefix("10.42.0.0/24"),
+		netip.MustParsePrefix("10.42.0.2/32"),
+		netip.MustParsePrefix("10.42.1.0/24"),
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("sources %v, want %v", got, want)
 	}
 }

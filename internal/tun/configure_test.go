@@ -29,7 +29,7 @@ func TestConfigure_RejectsIncompleteLink(t *testing.T) {
 			l := testLink()
 			tt.mutate(&l)
 			// Validation must reject before any command is run.
-			if err := Configure(l); err != ErrConfig {
+			if _, err := Configure(l); err != ErrConfig {
 				t.Fatalf("err %v, want ErrConfig", err)
 			}
 		})

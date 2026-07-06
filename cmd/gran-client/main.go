@@ -76,23 +76,43 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 		dev.Close()
 		return err
 	}
-	if err := tun.Configure(link); err != nil {
+	link.Bypass = server.Addr()
+	undo, err := tun.Configure(link)
+	if err != nil {
 		conn.Close()
 		dev.Close()
 		return err
 	}
+	defer func() {
+		if err := undo(); err != nil {
+			log.Error("restore network settings", "err", err)
+		}
+	}()
 
+	if fullTunnel(link.Routes) && len(link.DNS) == 0 {
+		log.Warn("all traffic goes through the tunnel but tunnel.dns is empty: a resolver on the local network is still reached directly")
+	}
 	log.Info("gran-client up",
 		"server", server,
 		"device", dev.Name(),
 		"address", link.Address,
-		"routes", len(link.Routes))
+		"routes", len(link.Routes),
+		"dns", len(link.DNS))
 
 	// The tunnel owns the connection and the device from here on, closing
 	// both when it stops.
 	tunnel := client.NewTunnel(conn, dev, client.Policy{}, log)
 	tunnel.SetRedial(dial)
 	return tunnel.Run(ctx)
+}
+
+func fullTunnel(routes []netip.Prefix) bool {
+	for _, r := range routes {
+		if r.Bits() == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // dialer handshakes over a fresh socket each time. An ephemeral local port:

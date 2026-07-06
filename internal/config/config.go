@@ -27,6 +27,7 @@ type Tunnel struct {
 	Address string   `yaml:"address"` // CIDR, e.g. "10.42.0.2/24"
 	MTU     int      `yaml:"mtu"`
 	Routes  []string `yaml:"routes"` // CIDRs routed into the tunnel
+	DNS     []string `yaml:"dns"`    // resolvers while the tunnel is up, client only
 }
 
 // Prefix returns the tunnel address as a parsed prefix.
@@ -43,7 +44,23 @@ func (t Tunnel) Link(name string) (tun.Link, error) {
 	if err != nil {
 		return tun.Link{}, err
 	}
-	return tun.Link{Name: name, Address: addr, MTU: t.MTU, Routes: routes}, nil
+	dns, err := t.DNSAddrs()
+	if err != nil {
+		return tun.Link{}, err
+	}
+	return tun.Link{Name: name, Address: addr, MTU: t.MTU, Routes: routes, DNS: dns}, nil
+}
+
+func (t Tunnel) DNSAddrs() ([]netip.Addr, error) {
+	out := make([]netip.Addr, 0, len(t.DNS))
+	for i, s := range t.DNS {
+		a, err := netip.ParseAddr(s)
+		if err != nil {
+			return nil, fmt.Errorf("config: tunnel.dns[%d]: %w", i, err)
+		}
+		out = append(out, a)
+	}
+	return out, nil
 }
 
 // RoutePrefixes returns the routes to steer into the tunnel.
@@ -117,12 +134,18 @@ func (c *ServerConfig) PeerRoutes() ([]PeerRoute, error) {
 	return out, nil
 }
 
+type NAT struct {
+	Enable bool   `yaml:"enable"`
+	Egress string `yaml:"egress"` // outbound interface; empty takes the default route's
+}
+
 // ServerConfig is the gran-server configuration.
 type ServerConfig struct {
 	Listen   string   `yaml:"listen"` // host:port
 	Identity Identity `yaml:"identity"`
 	Tunnel   Tunnel   `yaml:"tunnel"`
 	Peers    []Peer   `yaml:"peers"`
+	NAT      NAT      `yaml:"nat"`
 }
 
 // ParseClientConfig decodes, defaults, and validates a client config.
@@ -196,6 +219,14 @@ func (c *ServerConfig) validate() error {
 	if err := c.Tunnel.validate(); err != nil {
 		return err
 	}
+	if len(c.Tunnel.DNS) > 0 {
+		return fmt.Errorf("config: tunnel.dns is a client setting")
+	}
+	for i, r := range c.Tunnel.Routes {
+		if p, _ := netip.ParsePrefix(r); p.Bits() == 0 {
+			return fmt.Errorf("config: tunnel.routes[%d]: a default route is a client setting", i)
+		}
+	}
 	if len(c.Peers) == 0 {
 		return fmt.Errorf("config: at least one peer is required")
 	}
@@ -225,7 +256,8 @@ func (t Tunnel) validate() error {
 			return fmt.Errorf("config: tunnel.routes[%d]: %w", i, err)
 		}
 	}
-	return nil
+	_, err := t.DNSAddrs()
+	return err
 }
 
 // Keypair returns the client's signing identity.
