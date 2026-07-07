@@ -42,6 +42,7 @@ type Node struct {
 	eng    *control.Engine
 	routes *Table
 	log    *slog.Logger
+	stats  Stats
 }
 
 // NewNode wires the pieces together. A nil logger falls back to the default.
@@ -51,6 +52,8 @@ func NewNode(tr transport.Conn, dev tun.Device, eng *control.Engine, routes *Tab
 	}
 	return &Node{tr: tr, dev: dev, eng: eng, routes: routes, log: log}
 }
+
+func (n *Node) Stats() *Stats { return &n.stats }
 
 // wirePacket is one datagram with the address it came from.
 type wirePacket struct {
@@ -87,6 +90,7 @@ func (n *Node) Run(ctx context.Context) error {
 			return err
 		case <-expire.C:
 			n.eng.Expire()
+			n.publishGauges()
 		case p := <-fromWire:
 			n.fromPeer(p.pkt, p.from)
 		case pkt := <-fromTUN:
@@ -132,7 +136,10 @@ func (n *Node) readTUN(ctx context.Context, out chan<- []byte, failed chan<- err
 // fromPeer processes one datagram off the wire: handshake replies go back
 // out, inner packets go to the kernel.
 func (n *Node) fromPeer(pkt []byte, from netip.AddrPort) {
+	n.stats.RxPackets.Add(1)
+	n.stats.RxBytes.Add(uint64(len(pkt)))
 	out, in, err := n.eng.Handle(pkt, from)
+	n.publishGauges()
 	if err != nil {
 		n.log.Debug("engine error", "from", from, "err", err)
 		return
@@ -160,12 +167,15 @@ func (n *Node) deliver(peer ed25519.PublicKey, pkt []byte) {
 		return
 	}
 	if !n.routes.Owns(peer, h.Src) {
+		n.stats.Dropped(DropSpoofed).Add(1)
 		n.log.Warn("source address not routed to sender", "src", h.Src, "peer", peerID(peer))
 		return
 	}
 	if _, err := n.dev.Write(pkt); err != nil {
 		n.log.Error("tun write", "err", err)
+		return
 	}
+	n.stats.Delivered.Add(1)
 }
 
 // routableSource reports whether an inner source address is one a tunnel
@@ -190,6 +200,7 @@ func (n *Node) toPeer(pkt []byte) {
 	}
 	peer, ok := n.routes.Lookup(h.Dst)
 	if !ok {
+		n.stats.Dropped(DropNoRoute).Add(1)
 		n.log.Debug("no route", "dst", h.Dst)
 		return
 	}
@@ -199,6 +210,7 @@ func (n *Node) toPeer(pkt []byte) {
 		return
 	}
 	if !established {
+		n.stats.Dropped(DropNoSession).Add(1)
 		n.log.Debug("peer has no session yet", "peer", peerID(peer))
 		return
 	}
@@ -208,7 +220,15 @@ func (n *Node) toPeer(pkt []byte) {
 func (n *Node) send(o control.Outbound) {
 	if err := n.tr.WriteTo(o.Packet, o.To); err != nil {
 		n.log.Debug("transport write", "to", o.To, "err", err)
+		return
 	}
+	n.stats.TxPackets.Add(1)
+	n.stats.TxBytes.Add(uint64(len(o.Packet)))
+}
+
+func (n *Node) publishGauges() {
+	n.stats.Peers.Store(int64(n.eng.Peers()))
+	n.stats.Pending.Store(int64(n.eng.Pending()))
 }
 
 // shutdownErr filters out the errors that are just the stop we asked for.

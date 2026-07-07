@@ -160,6 +160,10 @@ func (p PoW) validate() error {
 	return nil
 }
 
+type Metrics struct {
+	Listen string `yaml:"listen"` // host:port for /metrics; empty turns it off
+}
+
 type NAT struct {
 	Enable bool   `yaml:"enable"`
 	Egress string `yaml:"egress"` // outbound interface; empty takes the default route's
@@ -173,6 +177,7 @@ type ServerConfig struct {
 	Peers    []Peer   `yaml:"peers"`
 	NAT      NAT      `yaml:"nat"`
 	PoW      PoW      `yaml:"pow"`
+	Metrics  Metrics  `yaml:"metrics"`
 }
 
 // ParseClientConfig decodes, defaults, and validates a client config.
@@ -262,6 +267,11 @@ func (c *ServerConfig) validate() error {
 	}
 	if err := c.PoW.validate(); err != nil {
 		return err
+	}
+	if c.Metrics.Listen != "" {
+		if err := validateHostPort(c.Metrics.Listen); err != nil {
+			return fmt.Errorf("config: metrics.listen: %w", err)
+		}
 	}
 	if len(c.Peers) == 0 {
 		return fmt.Errorf("config: at least one peer is required")

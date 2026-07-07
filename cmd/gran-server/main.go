@@ -123,9 +123,24 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 		"peers", len(cfg.Peers),
 		"nat", cfg.NAT.Enable)
 
+	node := dataplane.NewNode(conn, dev, engine, routes, log)
+	if addr := cfg.Metrics.Listen; addr != "" {
+		srv, bound, err := serveMetrics(addr, node.Stats())
+		if err != nil {
+			conn.Close()
+			dev.Close()
+			return fmt.Errorf("metrics: %w", err)
+		}
+		defer srv.Close()
+		if !loopback(addr) {
+			log.Warn("metrics are served beyond loopback", "listen", bound)
+		}
+		log.Info("metrics", "listen", bound)
+	}
+
 	// The node owns the socket and the device from here on, closing both
 	// when it stops.
-	return dataplane.NewNode(conn, dev, engine, routes, log).Run(ctx)
+	return node.Run(ctx)
 }
 
 func natSources(tunnel netip.Prefix, cfg *config.ServerConfig) ([]netip.Prefix, error) {

@@ -42,6 +42,7 @@ type nodeHarness struct {
 	serverID crypto.SignKeypair
 	addr     netip.AddrPort
 	route    netip.Prefix
+	node     *dataplane.Node
 	kernel   *tun.Mem    // the side of the pair the "kernel" would hold
 	tunRx    chan []byte // everything the node writes to the kernel
 	stop     context.CancelFunc
@@ -99,6 +100,7 @@ func startNode(t *testing.T, clientRoute netip.Prefix) *nodeHarness {
 		serverID: serverID,
 		addr:     conn.LocalAddr(),
 		route:    clientRoute,
+		node:     node,
 		kernel:   kernel,
 		tunRx:    make(chan []byte, 16),
 		stop:     cancel,

@@ -30,3 +30,7 @@ peers:
 # pow:
 #   difficulty: 18
 #   pending_limit: 64
+
+# Счётчики в формате Prometheus; по умолчанию выключены.
+# metrics:
+#   listen: "127.0.0.1:9586"
