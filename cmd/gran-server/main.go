@@ -21,13 +21,6 @@ import (
 	"github.com/mosinas-dev/futurevpn/internal/tun"
 )
 
-// Admission control: below this many handshakes in flight the server
-// answers INIT directly; above it, every INIT must carry proof of work.
-const (
-	powDifficulty = 18
-	pendingLimit  = 64
-)
-
 func main() {
 	cfgPath := flag.String("config", "/etc/gran/server.yaml", "path to the server config")
 	debug := flag.Bool("debug", false, "log dropped packets and other per-packet detail")
@@ -115,13 +108,13 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 	}
 
 	engine := control.NewEngine(id, authorized, time.Now)
-	guard, err := pow.NewGuard(powDifficulty)
+	guard, err := pow.NewGuard(uint8(cfg.PoW.Difficulty))
 	if err != nil {
 		conn.Close()
 		dev.Close()
 		return err
 	}
-	engine.SetGuard(guard, pendingLimit)
+	engine.SetGuard(guard, cfg.PoW.PendingLimit)
 
 	log.Info("gran-server up",
 		"listen", bind,

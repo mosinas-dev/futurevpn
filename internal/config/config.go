@@ -134,6 +134,32 @@ func (c *ServerConfig) PeerRoutes() ([]PeerRoute, error) {
 	return out, nil
 }
 
+// Admission control: below this many handshakes in flight the server
+// answers INIT directly; above it, every INIT must carry proof of work.
+type PoW struct {
+	Difficulty   int `yaml:"difficulty"` // leading zero bits
+	PendingLimit int `yaml:"pending_limit"`
+}
+
+const (
+	DefaultPoWDifficulty = 18
+	DefaultPendingLimit  = 64
+
+	// About 4 s on a laptop at 22 bits, and the challenge expires after 30 to 60 s.
+	minPoWDifficulty = 8
+	maxPoWDifficulty = 22
+)
+
+func (p PoW) validate() error {
+	if p.Difficulty < minPoWDifficulty || p.Difficulty > maxPoWDifficulty {
+		return fmt.Errorf("config: pow.difficulty %d out of range [%d, %d]", p.Difficulty, minPoWDifficulty, maxPoWDifficulty)
+	}
+	if p.PendingLimit < 1 {
+		return fmt.Errorf("config: pow.pending_limit must be positive")
+	}
+	return nil
+}
+
 type NAT struct {
 	Enable bool   `yaml:"enable"`
 	Egress string `yaml:"egress"` // outbound interface; empty takes the default route's
@@ -146,6 +172,7 @@ type ServerConfig struct {
 	Tunnel   Tunnel   `yaml:"tunnel"`
 	Peers    []Peer   `yaml:"peers"`
 	NAT      NAT      `yaml:"nat"`
+	PoW      PoW      `yaml:"pow"`
 }
 
 // ParseClientConfig decodes, defaults, and validates a client config.
@@ -171,6 +198,12 @@ func ParseServerConfig(data []byte) (*ServerConfig, error) {
 	}
 	if c.Tunnel.MTU == 0 {
 		c.Tunnel.MTU = DefaultMTU
+	}
+	if c.PoW.Difficulty == 0 {
+		c.PoW.Difficulty = DefaultPoWDifficulty
+	}
+	if c.PoW.PendingLimit == 0 {
+		c.PoW.PendingLimit = DefaultPendingLimit
 	}
 	if err := c.validate(); err != nil {
 		return nil, err
@@ -226,6 +259,9 @@ func (c *ServerConfig) validate() error {
 		if p, _ := netip.ParsePrefix(r); p.Bits() == 0 {
 			return fmt.Errorf("config: tunnel.routes[%d]: a default route is a client setting", i)
 		}
+	}
+	if err := c.PoW.validate(); err != nil {
+		return err
 	}
 	if len(c.Peers) == 0 {
 		return fmt.Errorf("config: at least one peer is required")
