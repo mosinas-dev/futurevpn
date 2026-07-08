@@ -43,6 +43,11 @@ func main() {
 }
 
 func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
+	// Caught from the start: an early SIGHUP would otherwise kill the server before undo runs.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+
 	cfg, err := config.LoadServerConfig(cfgPath)
 	if err != nil {
 		return err
@@ -83,13 +88,14 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 			log.Error("restore network settings", "err", err)
 		}
 	}()
+	var masqueraded []netip.Prefix
 	if cfg.NAT.Enable {
-		sources, err := natSources(link.Address, cfg)
+		masqueraded, err = natSources(link.Address, cfg)
 		if err != nil {
 			dev.Close()
 			return err
 		}
-		undoNAT, err := nat.Enable(nat.Config{Sources: sources, Egress: cfg.NAT.Egress})
+		undoNAT, err := nat.Enable(nat.Config{Sources: masqueraded, Egress: cfg.NAT.Egress})
 		if err != nil {
 			dev.Close()
 			return err
@@ -137,6 +143,10 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 		}
 		log.Info("metrics", "listen", bound)
 	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go watchReload(ctx, hup, cfgPath, cfg, masqueraded, node, log)
 
 	// The node owns the socket and the device from here on, closing both
 	// when it stops.

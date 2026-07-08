@@ -61,9 +61,10 @@ type peer struct {
 // Engine is the server control plane. It is not safe for concurrent use; a
 // single goroutine should drive Handle and SealFor.
 type Engine struct {
-	id  crypto.SignKeypair
-	hs  *handshake.Server
-	now func() time.Time
+	id         crypto.SignKeypair
+	hs         *handshake.Server
+	authorized handshake.Authorizer
+	now        func() time.Time
 
 	guard        *pow.Guard
 	pendingLimit int
@@ -86,13 +87,27 @@ func (e *Engine) SetGuard(g *pow.Guard, pendingLimit int) {
 // accepted by authorized. now supplies the clock for handshake freshness.
 func NewEngine(id crypto.SignKeypair, authorized handshake.Authorizer, now func() time.Time) *Engine {
 	return &Engine{
-		id:      id,
-		hs:      handshake.NewServer(id, authorized),
-		now:     now,
-		byTag:   make(map[wire.ChannelTag]*peer),
-		byID:    make(map[string]*peer),
-		pending: make(map[netip.AddrPort]pendingHandshake),
+		id:         id,
+		hs:         handshake.NewServer(id, authorized),
+		authorized: authorized,
+		now:        now,
+		byTag:      make(map[wire.ChannelTag]*peer),
+		byID:       make(map[string]*peer),
+		pending:    make(map[netip.AddrPort]pendingHandshake),
 	}
+}
+
+func (e *Engine) SetAuthorizer(authorized handshake.Authorizer) int {
+	e.hs = handshake.NewServer(e.id, authorized)
+	e.authorized = authorized
+	retired := 0
+	for _, p := range e.byID {
+		if !authorized(p.id) {
+			e.retire(p)
+			retired++
+		}
+	}
+	return retired
 }
 
 // Peers reports the number of established sessions.
@@ -171,6 +186,10 @@ func (e *Engine) handleConfirm(pkt []byte, from netip.AddrPort) ([]Outbound, Inb
 	res, err := pending.state.RecvConfirm(pkt)
 	if err != nil {
 		return nil, Inbound{}, nil // unauthorized or malformed
+	}
+	// The pending state checked the rule in force at INIT, which a reload may have changed.
+	if !e.authorized(res.PeerStatic) {
+		return nil, Inbound{}, nil
 	}
 	if old, ok := e.byID[string(res.PeerStatic)]; ok {
 		e.retire(old)

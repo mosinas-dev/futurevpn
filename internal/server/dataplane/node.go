@@ -11,6 +11,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/mosinas-dev/futurevpn/internal/handshake"
 	"github.com/mosinas-dev/futurevpn/internal/server/control"
 	"github.com/mosinas-dev/futurevpn/internal/transport"
 	"github.com/mosinas-dev/futurevpn/internal/tun"
@@ -43,6 +44,17 @@ type Node struct {
 	routes *Table
 	log    *slog.Logger
 	stats  Stats
+
+	updates chan update
+	done    chan struct{}
+}
+
+var ErrStopped = errors.New("dataplane: node stopped")
+
+type update struct {
+	routes     *Table
+	authorized handshake.Authorizer
+	retired    chan int
 }
 
 // NewNode wires the pieces together. A nil logger falls back to the default.
@@ -50,10 +62,23 @@ func NewNode(tr transport.Conn, dev tun.Device, eng *control.Engine, routes *Tab
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Node{tr: tr, dev: dev, eng: eng, routes: routes, log: log}
+	return &Node{tr: tr, dev: dev, eng: eng, routes: routes, log: log, updates: make(chan update), done: make(chan struct{})}
 }
 
 func (n *Node) Stats() *Stats { return &n.stats }
+
+// Runs on the forwarder, so no packet sees the new routes with the old sessions.
+func (n *Node) Update(ctx context.Context, routes *Table, authorized handshake.Authorizer) (int, error) {
+	u := update{routes: routes, authorized: authorized, retired: make(chan int, 1)}
+	select {
+	case n.updates <- u:
+		return <-u.retired, nil
+	case <-n.done:
+		return 0, ErrStopped
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
 
 // wirePacket is one datagram with the address it came from.
 type wirePacket struct {
@@ -76,6 +101,7 @@ func (n *Node) Run(ctx context.Context) error {
 	go n.readWire(ctx, fromWire, failed)
 	go n.readTUN(ctx, fromTUN, failed)
 
+	defer close(n.done)
 	defer n.dev.Close()
 	defer n.tr.Close()
 
@@ -91,6 +117,11 @@ func (n *Node) Run(ctx context.Context) error {
 		case <-expire.C:
 			n.eng.Expire()
 			n.publishGauges()
+		case u := <-n.updates:
+			n.routes = u.routes
+			retired := n.eng.SetAuthorizer(u.authorized)
+			n.publishGauges()
+			u.retired <- retired
 		case p := <-fromWire:
 			n.fromPeer(p.pkt, p.from)
 		case pkt := <-fromTUN:
