@@ -30,6 +30,10 @@ func linkCommands(l Link) ([][]string, error) {
 		[]string{"ifconfig", l.Name, "mtu", strconv.Itoa(l.MTU)},
 		[]string{"ifconfig", l.Name, "up"},
 	)
+	// Pointed at itself, the address installs only a host route, unlike on Linux.
+	if a := l.Address; a.Addr().Is4() && a.Bits() < 32 {
+		cmds = append(cmds, []string{"route", "-q", "-n", "add", "-inet", a.Masked().String(), "-interface", l.Name})
+	}
 	for _, r := range tunnelRoutes(l) {
 		cmds = append(cmds, []string{"route", "-q", "-n", "add", family(r.Addr()), r.String(), "-interface", l.Name})
 	}
