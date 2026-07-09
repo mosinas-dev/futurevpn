@@ -1,0 +1,39 @@
+[Unit]
+Description=ГРАНЬ/1 tunnel server
+Documentation=https://github.com/mosinas-dev/futurevpn
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gran
+Group=gran
+ExecStart=/usr/local/bin/gran-server -config /etc/gran/server.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+# ProtectClock adds a DeviceAllow, which closes every other device.
+DeviceAllow=/dev/net/tun rw
+# Not set on purpose: PrivateDevices hides /dev/net/tun, ProtectKernelTunables blocks the ip_forward write.
+
+[Install]
+WantedBy=multi-user.target

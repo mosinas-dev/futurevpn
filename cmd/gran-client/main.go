@@ -20,10 +20,18 @@ import (
 	"github.com/mosinas-dev/futurevpn/internal/tun"
 )
 
+// Set by the build: -ldflags "-X main.version=...".
+var version = "dev"
+
 func main() {
 	cfgPath := flag.String("config", "gran-client.yaml", "path to the client config")
 	debug := flag.Bool("debug", false, "log dropped packets and other per-packet detail")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
 
 	level := slog.LevelInfo
 	if *debug {
