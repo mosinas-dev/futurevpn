@@ -29,6 +29,9 @@ var (
 // epochFramePayloadSize is X25519 pubkey || next-epoch uint32.
 const epochFramePayloadSize = crypto.X25519KeySize + 4
 
+// DataOverhead is what one DATA frame adds to the inner packet it carries.
+const DataOverhead = wire.DataHeaderSize + wire.FrameHeaderSize + crypto.AEADTagSize
+
 // sendState is the outbound half: chain key, epoch, and counter.
 type sendState struct {
 	chainKey [chainKeySize]byte

@@ -159,3 +159,15 @@ func TestSession_Peer(t *testing.T) {
 		t.Fatal("peer identity not exposed")
 	}
 }
+
+func TestSession_DataOverhead(t *testing.T) {
+	cs, _, _, _ := establish(t)
+	payload := make([]byte, 1000)
+	pkt, err := cs.Seal([]wire.Frame{{Type: wire.FrameData, Payload: payload}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(pkt) - len(payload); got != session.DataOverhead {
+		t.Fatalf("one DATA frame costs %d bytes, DataOverhead says %d", got, session.DataOverhead)
+	}
+}

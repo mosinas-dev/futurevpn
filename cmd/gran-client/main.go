@@ -73,7 +73,8 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 		return fmt.Errorf("dial %s: %w", server, err)
 	}
 
-	dev, err := tun.Open(tun.Config{Name: cfg.Tunnel.Name, MTU: cfg.Tunnel.MTU})
+	mtu := tunnelMTU(cfg.Tunnel.MTU, server.Addr(), tun.PathMTU, log)
+	dev, err := tun.Open(tun.Config{Name: cfg.Tunnel.Name, MTU: mtu})
 	if err != nil {
 		conn.Close()
 		return fmt.Errorf("open tun: %w", err)
@@ -84,6 +85,7 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 		dev.Close()
 		return err
 	}
+	link.MTU = mtu
 	link.Bypass = server.Addr()
 	undo, err := tun.Configure(link)
 	if err != nil {
@@ -112,6 +114,21 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 	tunnel := client.NewTunnel(conn, dev, client.Policy{}, log)
 	tunnel.SetRedial(dial)
 	return tunnel.Run(ctx)
+}
+
+// tunnelMTU lowers the configured MTU when the way to the server is
+// narrower, for example through another VPN.
+func tunnelMTU(configured int, server netip.Addr, path func(netip.Addr) (string, int, error), log *slog.Logger) int {
+	iface, outer, err := path(server)
+	if err != nil {
+		log.Debug("path mtu unknown, keeping the configured one", "err", err)
+		return configured
+	}
+	mtu := client.InnerMTU(configured, outer, server)
+	if mtu < configured {
+		log.Info("tunnel mtu lowered to fit the path", "via", iface, "path_mtu", outer, "mtu", mtu)
+	}
+	return mtu
 }
 
 func fullTunnel(routes []netip.Prefix) bool {

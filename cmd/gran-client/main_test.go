@@ -1,6 +1,9 @@
 package main
 
 import (
+	"errors"
+	"io"
+	"log/slog"
 	"net/netip"
 	"testing"
 )
@@ -32,5 +35,21 @@ func TestResolveServer_Rejects(t *testing.T) {
 		if _, err := resolveServer(s); err == nil {
 			t.Fatalf("accepted %q as a server address", s)
 		}
+	}
+}
+
+func TestTunnelMTU_ShrinksInsideAnotherTunnel(t *testing.T) {
+	path := func(netip.Addr) (string, int, error) { return "utun4", 1200, nil }
+	got := tunnelMTU(1380, netip.MustParseAddr("203.0.113.10"), path, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if got != 1137 {
+		t.Fatalf("mtu %d, want 1137", got)
+	}
+}
+
+func TestTunnelMTU_KeepsConfiguredWhenPathUnknown(t *testing.T) {
+	path := func(netip.Addr) (string, int, error) { return "", 0, errors.New("unsupported") }
+	got := tunnelMTU(1380, netip.MustParseAddr("203.0.113.10"), path, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if got != 1380 {
+		t.Fatalf("mtu %d, want 1380", got)
 	}
 }
